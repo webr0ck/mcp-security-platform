@@ -56,6 +56,36 @@ needs it.
 4. Approval is dual-control: create a second Keycloak user in group
    `mcp-reviewer` for the person who approves.
 
+## Entra ID
+
+Keycloak stays the issuer the proxy, Claude Code and Codex trust; Entra is
+an upstream IdP of realm `mcp` (button "Microsoft Entra ID", or
+`kc_idp_hint=entra`). `keycloak/configure.sh` sets it up on every deploy
+when `state/entra.env` (`ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`) and
+`state/entra-client-secret` exist; play 69 copies both from the controller.
+
+- App registration: single tenant, Web redirect URI
+  `https://<MCP_PUBLIC_HOST>/realms/mcp/broker/entra/endpoint`, a client
+  secret, "Assignment required" on the enterprise app.
+- App roles (value -> realm role): `MCP.Admin` admin, `MCP.Reviewer`
+  security_reviewer, `MCP.Auditor` auditor, `MCP.Agent` agent,
+  `MCP.ReadOnly` readonly. Re-read at every login (sync mode FORCE).
+- The identity key is `preferred_username` (UPN), not Entra's `email`,
+  which users and guests can set.
+- Keycloak reaches `login.microsoftonline.com` through `KC_EGRESS_PROXY`
+  only; browsers go to Entra directly.
+- Removing a role in Entra removes it in Keycloak at the next login, but
+  the platform's `role_assignments` are append-only: revoke there too.
+- The local `operator` stays as break-glass.
+
+## LLM auditor (llm-shim)
+
+`llm-shim` serves the auditor's Ollama calls from the factory model gateway
+as harness agent `mcp-auditor` (mTLS + task lease, self-renewing cert).
+Its identity is installed into `state/llm-shim/pki` by
+`factory-v1/poc/provision-mcp-auditor.sh` in dark-factory. Without it the
+shim answers 503 and registration fails closed.
+
 ## Readiness (the canary)
 
 Done when, without changing gateway code:

@@ -13,6 +13,7 @@ cd "$HERE/../.."
 podman build -t localhost/mcphub-sdk:base -f sdk/mcphub-sdk/Dockerfile.base sdk/mcphub-sdk
 podman build -t localhost/mcp-echo:df lab/mcp-servers/echo
 podman build -t localhost/mcp-security-proxy:df -f proxy/Dockerfile --target production .
+podman build -t localhost/mcp-llm-shim:df deployments/darkfactory/llm-shim
 
 mapfile -t IMAGES < <(python3 -c '
 import sys, yaml

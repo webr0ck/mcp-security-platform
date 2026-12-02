@@ -34,6 +34,10 @@ networks:
     internal: true
     ipam:
       config: [{subnet: 172.31.240.0/28}]
+  # The auditor's LLM: proxy <-> llm-shim only; the shim's own egress to the
+  # model gateway (host firewall: vm-mcp -> vm-gateway:443) is llm-egress-net.
+  proxy-llm-net:    {driver: bridge, internal: true}
+  llm-egress-net:   {driver: bridge}
 
 volumes:
   postgres-data: {}
@@ -90,7 +94,7 @@ services:
     tmpfs: [/tmp]
     volumes:
       - ./state/tls/ca.crt:/etc/mcp/vault-ca.crt:ro
-    networks: [gateway-net, proxy-db-net, proxy-redis-net, proxy-opa-net, vault-net, step-ca-net, mcp-echo-net]
+    networks: [gateway-net, proxy-db-net, proxy-redis-net, proxy-opa-net, vault-net, step-ca-net, mcp-echo-net, proxy-llm-net]
     depends_on: [db, redis, opa, vault]
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8000/health/ready"]
@@ -225,6 +229,8 @@ services:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
+      # Brokered IdPs (Entra) are reached through the lab's egress proxy only.
+      KC_SPI_CONNECTIONS_HTTP_CLIENT_DEFAULT_PROXY_MAPPINGS: ${KC_PROXY_MAPPINGS}
       KC_HEALTH_ENABLED: "true"
       KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD}
@@ -264,3 +270,23 @@ services:
     networks:
       mcp-echo-net:
         ipv4_address: 172.31.240.2
+
+  llm-shim:
+    image: localhost/mcp-llm-shim:df
+    container_name: mcp-llm-shim
+    <<: *hardening
+    environment:
+      SHIM_GATEWAY_URL: https://10.77.30.10
+      SHIM_AGENT: mcp-auditor
+    # Workload identity from vm-control (provision-auditor-identity.sh in
+    # dark-factory); state/llm-shim/renewed holds the self-renewed cert.
+    volumes:
+      - ./state/llm-shim/pki:/pki:ro
+      - ./state/llm-shim/renewed:/state
+    networks:
+      proxy-llm-net:
+        aliases: [llm-shim]
+      llm-egress-net: {}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11434/healthz', timeout=3)"]
+      interval: 30s

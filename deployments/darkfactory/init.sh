@@ -10,6 +10,7 @@ cd "$(dirname "$0")"
 umask 077
 
 HOST="${MCP_PUBLIC_HOST:-10.77.30.30}"
+: "${KC_EGRESS_PROXY:=}"
 DNS_NAME="${MCP_DNS_NAME:-mcp.ai.home.arpa}"
 # The OPA image used for signing must be the one that verifies.
 OPA_IMAGE="${OPA_IMAGE:-docker.io/openpolicyagent/opa:0.63.0-static}"
@@ -17,7 +18,9 @@ STATE=state
 ENV_FILE=.env
 
 rand() { openssl rand -hex 32; }
-mkdir -p "$STATE"/{tls/gateway,tls/vault,nginx-secrets,opa}
+mkdir -p "$STATE"/{tls/gateway,tls/vault,nginx-secrets,opa,llm-shim/pki,llm-shim/renewed}
+# llm-shim runs as uid 10001 in its namespace and writes its renewed cert.
+podman unshare chown -R 10001:10001 "$STATE/llm-shim"
 
 # ── secrets (.env) ────────────────────────────────────────────────────────────
 touch "$ENV_FILE"
@@ -68,6 +71,7 @@ OIDC_ISSUER_URL=https://$HOST/realms/mcp
 OIDC_INTERNAL_ISSUER_URL=http://keycloak:8080/realms/mcp
 OIDC_CLIENT_ID=mcp-proxy
 OIDC_AUDIENCE=mcp-proxy
+KC_PROXY_MAPPINGS=${KC_EGRESS_PROXY:+login.microsoftonline.com;$KC_EGRESS_PROXY}
 # Registration needs the LLM auditor (production refuses to degrade to
 # regex-only). llm-shim is the lease-holding adapter to the factory LLM
 # gateway; until it runs, registration answers 503 and invocation works.
