@@ -18,9 +18,10 @@ STATE=state
 ENV_FILE=.env
 
 rand() { openssl rand -hex 32; }
-mkdir -p "$STATE"/{tls/gateway,tls/vault,nginx-secrets,opa,llm-shim/pki,llm-shim/renewed}
-# llm-shim runs as uid 10001 in its namespace and writes its renewed cert.
-podman unshare chown -R 10001:10001 "$STATE/llm-shim"
+mkdir -p "$STATE"/{tls/gateway,tls/vault,nginx-secrets,opa}
+# llm-shim runs as uid 10001 in its namespace and writes its renewed cert;
+# once chowned, only the namespace's root can enter the directory.
+podman unshare sh -c "mkdir -p $STATE/llm-shim/pki $STATE/llm-shim/renewed && chown -R 10001:10001 $STATE/llm-shim"
 
 # ── secrets (.env) ────────────────────────────────────────────────────────────
 touch "$ENV_FILE"
