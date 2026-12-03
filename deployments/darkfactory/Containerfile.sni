@@ -1,0 +1,3 @@
+ARG PROXY_BASE_IMAGE
+FROM ${PROXY_BASE_IMAGE}
+COPY --chown=1001:1001 pinned_transport.py /app/app/services/pinned_transport.py
