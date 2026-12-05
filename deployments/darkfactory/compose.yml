@@ -92,8 +92,11 @@ services:
     user: "1001:1001"
     env_file: .env
     tmpfs: [/tmp]
+    environment:
+      SSL_CERT_FILE: /etc/mcp/upstream-ca.pem   # public roots + platform CA (init.sh)
     volumes:
       - ./state/tls/ca.crt:/etc/mcp/vault-ca.crt:ro
+      - ./state/tls/proxy-trust.pem:/etc/mcp/upstream-ca.pem:ro
     networks: [gateway-net, proxy-db-net, proxy-redis-net, proxy-opa-net, vault-net, step-ca-net, mcp-echo-net, proxy-llm-net]
     depends_on: [db, redis, opa, vault]
     healthcheck:

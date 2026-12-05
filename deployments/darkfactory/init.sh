@@ -80,8 +80,9 @@ REQUIRE_LLM_AUDIT=true
 OLLAMA_HOST=llm-shim
 OLLAMA_PORT=11434
 # Private upstreams a registered server may resolve into: df-control,
-# qmd on vm-dev's lab leg, and the in-host pairwise backend networks.
-UPSTREAM_PRIVATE_CIDR_ALLOWLIST=10.77.20.10/32,10.77.90.10/32,172.31.240.0/28
+# qmd on vm-dev's lab leg, the in-host pairwise backend net (web-search,
+# deep-research) and alien-backend (alien-research creates it with this subnet).
+UPSTREAM_PRIVATE_CIDR_ALLOWLIST=10.77.20.10/32,10.77.90.10/32,172.31.240.0/28,10.89.8.0/24
 # SEC-05: backends share a pairwise net with the proxy so it can dial them;
 # this refuses any inbound peer that is not the gateway or loopback.
 PROXY_INGRESS_ALLOWLIST_ENABLED=true
@@ -117,6 +118,10 @@ issue() {   # dir name san
 issue "$STATE/tls/gateway" server "IP:$HOST,DNS:$DNS_NAME"
 issue "$STATE/tls/vault" vault "DNS:vault,IP:127.0.0.1"
 chmod 644 "$STATE"/tls/*/*.crt
+# The proxy dials HTTPS backends whose leaves this CA signs; add it to the public roots
+# rather than turning verification off.
+cat /etc/ssl/certs/ca-certificates.crt "$CA_CRT" > "$STATE/tls/proxy-trust.pem"
+chmod 644 "$STATE/tls/proxy-trust.pem"
 
 # ── gateway -> proxy shared secret (X-Gateway-Secret, F-001) ──────────────────
 GSECRET=$(sed -n 's/^GATEWAY_SHARED_SECRET=//p' "$ENV_FILE")
