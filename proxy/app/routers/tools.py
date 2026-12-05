@@ -2189,6 +2189,17 @@ async def _run_tool_discovery(
                     "Tool already registered for server",
                     extra={"server_id": server_id, "tool_name": tool_name},
                 )
+                # Tools discovered before service_name was copied (below) fail
+                # closed in service mode; backfill from the admin-set server row.
+                if server_row.service_name:
+                    await db.execute(
+                        text(
+                            "UPDATE tool_registry SET service_name = :svc, updated_at = NOW() "
+                            "WHERE server_id = :server_id AND name = :name "
+                            "AND service_name IS NULL AND deleted_at IS NULL"
+                        ),
+                        {"svc": server_row.service_name, "server_id": server_id, "name": tool_name},
+                    )
                 skipped_tools.append({"name": tool_name, "reason": "already registered for this server"})
                 continue
         except Exception as exc:
@@ -2254,12 +2265,12 @@ async def _run_tool_discovery(
                         tool_id, name, version, description, schema,
                         upstream_url, server_id, status, risk_level, risk_score,
                         risk_reasons, registered_by, injection_mode, kc_token_audience,
-                        created_at, updated_at
+                        service_name, created_at, updated_at
                     ) VALUES (
                         :tool_id, :name, :version, :description, CAST(:schema AS jsonb),
                         :upstream_url, :server_id, 'quarantined', :risk_level, :risk_score,
                         CAST(:risk_reasons AS jsonb), :registered_by, :injection_mode, :kc_token_audience,
-                        NOW(), NOW()
+                        :service_name, NOW(), NOW()
                     )
                     """
                 ),
@@ -2278,6 +2289,9 @@ async def _run_tool_discovery(
                     # F-14 fix: wire the wizard's mode + audience onto the tool row.
                     "injection_mode": _server_injection_mode,
                     "kc_token_audience": _kc_audience,
+                    # service_name is admin-set on the server row (never by a
+                    # submitter, CRITICAL-1); without it service-mode tools fail closed.
+                    "service_name": server_row.service_name,
                 },
             )
 
