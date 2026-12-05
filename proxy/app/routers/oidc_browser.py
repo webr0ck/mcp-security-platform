@@ -670,7 +670,36 @@ async def oidc_callback(
                     """),
                     {"cid": client_id, "role": role},
                 )
+            # A role removed in the IdP must stop working: append a revocation for every
+            # keycloak-sourced role that is still active but no longer in the token. Only
+            # when the token carries a roles claim, so a broken mapper can't strip everyone.
+            # Admin-granted roles (granted_by != 'keycloak') are left alone.
+            if "roles" in claims:
+                stale = await session.execute(
+                    text("""
+                        SELECT role FROM (
+                            SELECT DISTINCT ON (role) role, revoked, granted_by
+                            FROM role_assignments WHERE client_id = :cid
+                            ORDER BY role, created_at DESC
+                        ) latest
+                        WHERE revoked = false AND granted_by = 'keycloak'
+                          AND NOT (role = ANY(:keep))
+                    """),
+                    {"cid": client_id, "keep": proxy_roles},
+                )
+                for (role,) in stale.fetchall():
+                    await session.execute(
+                        text("INSERT INTO role_assignments (client_id, role, granted_by, revoked) "
+                             "VALUES (:cid, :role, 'keycloak', true)"),
+                        {"cid": client_id, "role": role},
+                    )
+                    logger.info("Role revoked: removed in IdP", extra={"client_id": client_id, "role": role})
             await session.commit()
+        try:
+            from app.core.redis_client import redis_pool
+            await redis_pool.client.delete(f"roles:{client_id}")
+        except Exception as exc:
+            logger.warning("Failed to invalidate role cache after SSO sync: %s", exc)
     except Exception as exc:
         logger.warning("Failed to sync KC roles to role_assignments: %s", exc)
 
