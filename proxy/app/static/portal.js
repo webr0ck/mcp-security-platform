@@ -331,10 +331,8 @@
       });
     }
     async function adminApproveSrv(id) {
-      if (!(await confirmDialog('Approve this server? This mints a dual-control consent token and immediately consumes it.'))) return;
-      fetch('/api/v1/servers/' + id + '/consent', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-        .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail?.message || d.detail || 'Failed to mint consent token')))
-        .then(d => fetch('/api/v1/admin/servers/' + id + '/approve', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent_token: d.consent_token})}))
+      if (!(await confirmDialog('Approve this server? This consumes the owner\'s stored dual-control consent.'))) return;
+      fetch('/api/v1/admin/servers/' + id + '/approve', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
         .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => Promise.reject(d.detail?.message || d.detail || 'Approve failed')))
         .catch(e => toast('Error: ' + e, 'error'));
     }

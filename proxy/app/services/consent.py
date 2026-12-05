@@ -410,3 +410,31 @@ def verify_approve_consent_token(
         expected_owner_sub=expected_owner_sub,
         expected_old_mode=_APPROVE_OLD_MODE,
     )
+
+
+async def consume_stored_approve_consent(server_id: str, owner_sub: str) -> str | None:
+    """Consume the newest unexpired, unused approve consent the owner minted; return its jti."""
+    from sqlalchemy import text
+
+    from app.core.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            text("""
+                UPDATE mode_change_consent SET consumed_at = now()
+                WHERE jti = (
+                    SELECT jti FROM mode_change_consent
+                    WHERE server_id = :server_id AND owner_sub = :owner_sub
+                      AND old_mode = :old AND new_mode = :new
+                      AND consumed_at IS NULL AND expires_at > now()
+                    ORDER BY issued_at DESC LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                ) AND consumed_at IS NULL
+                RETURNING jti
+            """),
+            {"server_id": server_id, "owner_sub": owner_sub,
+             "old": _APPROVE_OLD_MODE, "new": _APPROVE_NEW_MODE},
+        )
+        row = result.fetchone()
+        await db.commit()
+        return row[0] if row else None
