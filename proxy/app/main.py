@@ -399,8 +399,19 @@ app.include_router(lab_links.router)          # Lab convenience: / → portal, /
 # needed for the self-hosted portal fonts under static/fonts/.
 mimetypes.add_type("font/woff2", ".woff2")
 _static_dir = os.path.join(os.path.dirname(__file__), "static")
+
+
+class _RevalidatedStaticFiles(StaticFiles):
+    # The URLs carry no version, so without this a browser keeps running a stale
+    # portal.js after a deploy (found 2026-12-05: old approve flow still ran).
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 if os.path.isdir(_static_dir):
-    app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+    app.mount("/static", _RevalidatedStaticFiles(directory=_static_dir), name="static")
 
 # WP-D2 (CR-19): user/admin docs served read-only at /docs/* (bind-mounted
 # from repo root docs/ — see docker-compose.yml's mcp-proxy volumes — with a
