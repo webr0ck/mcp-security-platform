@@ -40,7 +40,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 from app.core.database import AsyncSessionLocal
@@ -50,6 +50,7 @@ from app.services.auth_modes import all_mode_values
 from app.services.consent import (
     ConsentTokenError,
     consume_consent_token,
+    consume_stored_approve_consent,
     issue_approve_consent_token,
     persist_consent_token,
     verify_approve_consent_token,
@@ -256,6 +257,8 @@ class ServerRegister(BaseModel):
 class ConsentRequest(BaseModel):
     """Request body for POST /api/v1/servers/{id}/consent — mint a single-use approval token."""
     action: str = "approve"
+    # Up to a day, so the owner can consent when submitting and a human approves later in the portal.
+    ttl_seconds: int = Field(default=900, ge=60, le=86400)
 
     @field_validator("action")
     @classmethod
@@ -266,8 +269,11 @@ class ConsentRequest(BaseModel):
 
 
 class ApproveBody(BaseModel):
-    """Request body for POST /api/v1/admin/servers/{id}/approve — requires owner consent token."""
-    consent_token: str
+    """Request body for POST /api/v1/admin/servers/{id}/approve.
+
+    Without consent_token the approver consumes the owner's newest stored, unexpired consent.
+    """
+    consent_token: str | None = None
 
 
 def _serialize(d: dict) -> dict:
@@ -863,13 +869,13 @@ async def mint_consent_token(server_id: str, body: ConsentRequest, request: Requ
     token_str, jti = issue_approve_consent_token(
         server_id=server_id,
         owner_sub=owner_sub,
-        ttl_seconds=900,  # 15 minutes
+        ttl_seconds=body.ttl_seconds,
     )
 
     # Persist the jti so consume_consent_token() can mark it used on first verification.
     # Without this, consume_consent_token() silently no-ops and replay is possible.
     payload_hash = hashlib.sha256(token_str.encode()).hexdigest()
-    expires_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=900)
+    expires_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=body.ttl_seconds)
     await persist_consent_token(
         jti=jti,
         server_id=server_id,
@@ -885,7 +891,7 @@ async def mint_consent_token(server_id: str, body: ConsentRequest, request: Requ
         server_id, jti, owner_sub,
     )
     return JSONResponse(
-        {"consent_token": token_str, "jti": jti, "expires_in_seconds": 900},
+        {"consent_token": token_str, "jti": jti, "expires_in_seconds": body.ttl_seconds},
         status_code=201,
     )
 
@@ -1017,25 +1023,35 @@ async def approve_server(server_id: str, body: ApproveBody, request: Request):
                 detail=f"Healthcheck failed: {exc}",
             ) from exc
 
-    # D3 dual-control: verify the consent token before committing the state change.
-    # verify_approve_consent_token raises ConsentTokenError subclasses on any failure.
-    try:
-        consent_payload = verify_approve_consent_token(
-            token=body.consent_token,
-            expected_server_id=server_id,
-            expected_owner_sub=owner_sub,
-        )
-    except ConsentTokenError as exc:
-        raise HTTPException(status_code=409, detail=f"owner_consent_required: {exc}") from exc
-
-    # consume_consent_token returns False if already consumed (replay) or never persisted.
-    # Treat False as a hard reject — never allow-through on ambiguous consent state.
-    consumed = await consume_consent_token(consent_payload.jti)
-    if not consumed:
-        raise HTTPException(
-            status_code=409,
-            detail="owner_consent_required: consent token already used or invalid",
-        )
+    # D3 dual-control: the owner consents, someone else approves.
+    if approver == owner_sub:
+        raise HTTPException(status_code=409, detail="dual_control: the server owner cannot approve it")
+    if body.consent_token:
+        # verify_approve_consent_token raises ConsentTokenError subclasses on any failure.
+        try:
+            consent_payload = verify_approve_consent_token(
+                token=body.consent_token,
+                expected_server_id=server_id,
+                expected_owner_sub=owner_sub,
+            )
+        except ConsentTokenError as exc:
+            raise HTTPException(status_code=409, detail=f"owner_consent_required: {exc}") from exc
+        # False means already consumed (replay) or never persisted: hard reject.
+        if not await consume_consent_token(consent_payload.jti):
+            raise HTTPException(
+                status_code=409,
+                detail="owner_consent_required: consent token already used or invalid",
+            )
+        consent_jti = consent_payload.jti
+    else:
+        # Portal path: atomically consume the owner's newest stored consent for this server.
+        consent_jti = await consume_stored_approve_consent(server_id, owner_sub)
+        if consent_jti is None:
+            raise HTTPException(
+                status_code=409,
+                detail="owner_consent_required: the owner has no unexpired consent for this server "
+                       "(POST /api/v1/servers/{id}/consent as the owner)",
+            )
 
     # Both verify and consume succeeded — commit the approval.
     async with AsyncSessionLocal() as db:
@@ -1052,7 +1068,7 @@ async def approve_server(server_id: str, body: ApproveBody, request: Request):
                 "RETURNING server_id"
             ),
             {
-                "id": server_id, "approver": approver, "consent_jti": consent_payload.jti,
+                "id": server_id, "approver": approver, "consent_jti": consent_jti,
                 "approved_idp_config": json.dumps(_approved_upstream_idp_config) if _approved_upstream_idp_config is not None else None,
                 "approved_token_audience": _approved_token_audience,
                 "approved_oauth_scopes": _approved_oauth_scopes,
@@ -1082,13 +1098,13 @@ async def approve_server(server_id: str, body: ApproveBody, request: Request):
 
     logger.info(
         "server_approved server_id=%s approver=%s consent_jti=%s",
-        server_id, approver, consent_payload.jti,
+        server_id, approver, consent_jti,
     )
     return JSONResponse({
         "server_id": server_id,
         "status": "approved",
         "approved_by": approver,
-        "consent_jti": consent_payload.jti,
+        "consent_jti": consent_jti,
     })
 
 

@@ -635,13 +635,24 @@ async def revoke_api_key(key_id: str, request: Request) -> dict[str, Any]:
     _require_admin(request)
     pool = await _get_db_pool()
 
-    result = await pool.execute(
-        "UPDATE api_keys SET revoked_at = NOW() WHERE key_id = $1 AND revoked_at IS NULL",
+    row = await pool.fetchrow(
+        "UPDATE api_keys SET revoked_at = NOW() WHERE key_id = $1 AND revoked_at IS NULL "
+        "RETURNING key_hash, client_id",
         key_id,
     )
-    updated = int(result.split()[-1]) if result else 0
-    if updated == 0:
+    if row is None:
         raise HTTPException(status_code=404, detail="API key not found or already revoked")
 
+    # The auth middleware caches api_key:{hash} -> client_id for 300 s; without this the
+    # revoked key keeps authenticating until the entry expires.
+    cache_flushed = True
+    try:
+        from app.core.redis_client import redis_pool
+        await redis_pool.client.delete(f"api_key:{row['key_hash']}", f"roles:{row['client_id']}")
+    except Exception as exc:
+        cache_flushed = False
+        logger.error("API key revoked but its auth cache entry was not flushed; it stays valid "
+                     "for up to 300 s", extra={"key_id": key_id, "error": str(exc)})
+
     logger.info("API key revoked", extra={"key_id": key_id})
-    return {"key_id": key_id, "status": "revoked"}
+    return {"key_id": key_id, "status": "revoked", "cache_flushed": cache_flushed}

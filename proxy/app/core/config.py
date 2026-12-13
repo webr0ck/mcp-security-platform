@@ -373,6 +373,7 @@ class Settings(BaseSettings):
     # hostname before each call (DNS-rebind / TOCTOU mitigation).  See
     # proxy/app/services/server_onboarding.py :: revalidate_upstream_ip_at_invoke.
     UPSTREAM_PRIVATE_CIDR_ALLOWLIST: str = ""
+    PATROL_STUDIO_SERVER_ID: str = ""
 
     @property
     def upstream_private_cidr_allowlist_parsed(self) -> list[str]:

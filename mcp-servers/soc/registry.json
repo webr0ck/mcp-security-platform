@@ -1,0 +1,14 @@
+{
+  "wazuh": {
+    "name": "wazuh",
+    "upstream_url": "https://wazuh.example.invalid:8443/mcp",
+    "injection_mode": "service",
+    "service_name": "wazuh"
+  },
+  "zabbix": {
+    "name": "zabbix",
+    "upstream_url": "https://zabbix.example.invalid:8443/mcp",
+    "injection_mode": "service",
+    "service_name": "zabbix"
+  }
+}

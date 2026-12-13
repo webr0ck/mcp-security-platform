@@ -82,7 +82,7 @@ class PinnedIPTransport(httpx.AsyncHTTPTransport):
 
         # Carry forward existing extensions (e.g. timeout) and add sni_hostname.
         extensions: dict[str, object] = dict(request.extensions)
-        extensions["sni_hostname"] = self._original_hostname.encode("ascii")
+        extensions["sni_hostname"] = self._original_hostname
 
         pinned_request = httpx.Request(
             method=request.method,

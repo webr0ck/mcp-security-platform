@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Wazuh one minute after each completed read
+ConditionHost=monitor.example.invalid
+ConditionUser=!root
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

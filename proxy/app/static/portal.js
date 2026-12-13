@@ -107,21 +107,16 @@
   // proceeds after the promise settles, same net effect as the old
   // synchronous blocking call).
   //
-  // a11y: role=alertdialog + aria-modal + aria-labelledby give it an
-  // accessible name; Escape cancels; Enter confirms (default focus lands on
-  // the Confirm button, so plain Enter activates it natively — the explicit
-  // handler below also covers Enter while focus is elsewhere, e.g. after a
-  // Tab press, as long as it's not on the Cancel button); Tab/Shift+Tab are
-  // trapped between the two buttons; focus returns to whatever triggered
-  // the dialog when it closes.
+  // Enter activates only the focused choice. Start on the safe option.
   function confirmDialog(message, opts) {
     opts = opts || {};
+    if (document.querySelector('.confirm-overlay')) return Promise.resolve(false);
     const confirmLabel = opts.confirmLabel || 'Confirm';
     const cancelLabel = opts.cancelLabel || 'Cancel';
     const danger = opts.danger !== false;
     return new Promise(function(resolve) {
       const previouslyFocused = document.activeElement;
-      const overlay = document.createElement('div');
+      const overlay = document.createElement('dialog');
       overlay.className = 'confirm-overlay';
 
       const dialog = document.createElement('div');
@@ -146,13 +141,22 @@
       confirmBtn.type = 'button';
       confirmBtn.className = danger ? 'btn-danger' : 'btn-primary';
       confirmBtn.textContent = confirmLabel;
-      actions.append(cancelBtn, confirmBtn);
+      actions.append(cancelBtn);
+      if (opts.alternateLabel) {
+        const alternate = cancelBtn.cloneNode();
+        alternate.textContent = opts.alternateLabel;
+        alternate.addEventListener('click', () => close('alternate'));
+        actions.append(alternate);
+      }
+      actions.append(confirmBtn);
       dialog.append(msgEl, actions);
       overlay.appendChild(dialog);
       document.body.appendChild(overlay);
+      overlay.showModal();
 
       function close(result) {
         document.removeEventListener('keydown', onKeydown, true);
+        overlay.close();
         overlay.remove();
         if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
           previouslyFocused.focus();
@@ -161,12 +165,9 @@
       }
       function onKeydown(e) {
         if (e.key === 'Escape') { e.preventDefault(); close(false); return; }
-        if (e.key === 'Enter' && document.activeElement !== cancelBtn) {
-          e.preventDefault(); close(true); return;
-        }
         if (e.key === 'Tab') {
           e.preventDefault();
-          const focusables = [cancelBtn, confirmBtn];
+          const focusables = Array.from(actions.children);
           const idx = focusables.indexOf(document.activeElement);
           const next = e.shiftKey
             ? focusables[(idx - 1 + focusables.length) % focusables.length]
@@ -177,7 +178,7 @@
       cancelBtn.addEventListener('click', () => close(false));
       confirmBtn.addEventListener('click', () => close(true));
       document.addEventListener('keydown', onKeydown, true);
-      confirmBtn.focus();
+      cancelBtn.focus();
     });
   }
 
@@ -262,6 +263,7 @@
              (active ? ' aria-current="page"' : '') + ' ' +
              'data-act="loadAdminTab" data-a0="' + p + '">' + (_TAB_MAP[p] || p) + '</button>';
     }).join('');
+    bar.querySelector('.active')?.scrollIntoView({block:'nearest', inline:'nearest'});
   }
   function loadAdminTab(name, opts) {
     opts = opts || {};
@@ -271,29 +273,44 @@
     if (bc) bc.textContent = _TAB_MAP[name] || name;
     // Update sidebar active group
     document.querySelectorAll('.adm-nav-item').forEach(b => {
-      const match = b.getAttribute('onclick') && b.getAttribute('onclick').includes("'" + group.panels[0] + "'");
+      const match = b.dataset.a0 === group.panels[0];
       b.classList.toggle('active', match);
       if (match) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); }
-      const dot = b.querySelector('.adm-nav-dot');
-      if (dot) dot.classList.toggle('active', match);
+
     });
     // Update subtab bar
     _renderTabsBar(group, name);
     // Load fragment. Focus moves to the content region once the new
     // fragment settles, so keyboard/screen-reader users land on the tab's
     // content instead of being stranded wherever they clicked from.
-    htmx.ajax('GET', '/portal/fragments/admin/' + name, {target: '#adm-content', swap: 'innerHTML'})
-      .then(function() {
-        const content = document.getElementById('adm-content');
-        if (content) content.focus();
+    const query = opts.serverId ? '?server_id=' + encodeURIComponent(opts.serverId) : '';
+    const content = document.getElementById('adm-content');
+    content.setAttribute('aria-busy', 'true');
+    content.textContent = 'Loading…';
+    const request = htmx.ajax('GET', '/portal/fragments/admin/' + name + query,
+      {source: content, target: content, swap: 'innerHTML'}).catch(() => {
+        // hx-sync cancels an older request when the operator changes tabs.
       });
     if (!opts.fromPopState) {
-      history.pushState({admTab: name}, '', '/portal/admin/' + name);
+      history.pushState({admTab: name, serverId:opts.serverId}, '', '/portal/admin/' + name);
     }
+    return request;
   }
+  document.body.addEventListener('htmx:afterRequest', e => {
+    const {target, failed, xhr} = e.detail;
+    if (!['adm-content','portal-body'].includes(target?.id)) return;
+    if (failed && xhr.status !== 401) {
+      target.textContent = xhr.status === 403 ? 'Access denied.' : 'Could not load this view. Try again.';
+    }
+    target.setAttribute('aria-busy', 'false');
+    if (target.id === 'adm-content') {
+      target.scrollTop = 0;
+      if (history.state?.admTab) target.focus({preventScroll:true});
+    }
+  });
   window.addEventListener('popstate', function(e) {
     if (e.state && e.state.admTab) {
-      location.reload();
+      loadAdminTab(e.state.admTab, {fromPopState:true, serverId:e.state.serverId});
     }
   });
   // initial_tab is passed from Python via data-initial-tab on <body> (see
@@ -301,6 +318,7 @@
   // nav/tabs-bar to render.
   const _initialAdmTab = document.body.dataset.initialTab;
   if (_initialAdmTab) {
+    history.replaceState({admTab:_initialAdmTab}, '', location.href);
     _renderTabsBar(_admGroupFor(_initialAdmTab), _initialAdmTab);
   }
   (function() {
@@ -321,40 +339,89 @@
 // Admin > MCP Servers fragment actions
 // ---------------------------------------------------------------------------
     function filterSrv(btn, status) {
-      document.querySelectorAll('#srv-seg .srv-seg-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      document.querySelectorAll('.srv-card').forEach(r => {
-        if (!status) { r.style.display=''; return; }
-        const hasStatus = r.classList.contains('row-' + status) ||
-          (!r.classList.contains('row-pending') && !r.classList.contains('row-quarantined') && status === 'approved');
-        r.style.display = hasStatus ? '' : 'none';
+      const search = document.getElementById('srv-search');
+      if (btn && !btn.closest('#srv-seg')) search.value = '';
+      search.dataset.status = status;
+      document.querySelectorAll('#srv-seg button, .adm-attention-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.a0 === status);
+        b.setAttribute('aria-pressed', String(b.dataset.a0 === status));
       });
+      const query = search.value.trim().toLowerCase();
+      let count = 0;
+      const cards = document.querySelectorAll('.srv-card[data-status]');
+      cards.forEach(card => {
+        const matches = status === 'review' ? ['pending','quarantined'].includes(card.dataset.status)
+          : !status || card.dataset.status === status;
+        card.hidden = !matches || !['.srv-card-name','.srv-card-meta'].some(
+          selector => card.querySelector(selector).textContent.toLowerCase().includes(query));
+        if (!card.hidden) count++;
+      });
+      document.getElementById('srv-count').textContent = count;
+      document.getElementById('srv-empty').hidden = count > 0 || !cards.length;
+      if (btn && !btn.closest('#srv-seg')) search.focus();
     }
-    async function adminApproveSrv(id) {
-      if (!(await confirmDialog('Approve this server? This mints a dual-control consent token and immediately consumes it.'))) return;
-      fetch('/api/v1/servers/' + id + '/consent', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-        .then(r => r.ok ? r.json() : r.json().then(d => Promise.reject(d.detail?.message || d.detail || 'Failed to mint consent token')))
-        .then(d => fetch('/api/v1/admin/servers/' + id + '/approve', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent_token: d.consent_token})}))
-        .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => Promise.reject(d.detail?.message || d.detail || 'Approve failed')))
-        .catch(e => toast('Error: ' + e, 'error'));
+    document.addEventListener('input', e => {
+      if (e.target.id === 'srv-search') filterSrv(null, e.target.dataset.status || '');
+    });
+    document.body.addEventListener('htmx:afterSwap', e => {
+      const target = e.detail.target;
+      if (target.querySelector('#srv-search')) filterSrv(null, '');
+      target.querySelectorAll('table').forEach(table => {
+        if (table.closest('.table-scroll')) return;
+        const region = document.createElement('div');
+        region.className = 'table-scroll';
+        region.tabIndex = 0;
+        region.setAttribute('role','region');
+        region.setAttribute('aria-label', table.caption?.textContent || 'Scrollable table');
+        table.before(region);
+        region.append(table);
+      });
+    });
+
+    function serverLabel(id) {
+      const card = document.querySelector('[data-server-id="' + CSS.escape(id) + '"]');
+      return (card?.querySelector('.srv-card-name')?.textContent || 'Server') + ' (' + id + ')';
     }
-    async function adminRejectSrv(id) {
-      if (!(await confirmDialog('Reject and remove this server?'))) return;
-      fetch('/api/v1/admin/servers/' + id + '/reject', {method:'POST'})
-        .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.detail?.message || 'Error', 'error')))
-        .catch(e => toast('Network error: ' + e, 'error'));
+    const pendingServers = new Set();
+    async function changeServer(id, action, consequence) {
+      if (pendingServers.has(id)) return;
+      const label = action[0].toUpperCase() + action.slice(1);
+      pendingServers.add(id);
+      try {
+        if (!await confirmDialog(label + ' ' + serverLabel(id) + '? ' + consequence,
+          {confirmLabel: label, danger: !['approve','release'].includes(action)})) return;
+        const deleting = action === 'delete';
+        const options = {method: deleting ? 'DELETE' : 'POST'};
+        if (action === 'approve') {
+          options.headers = {'Content-Type':'application/json'};
+          options.body = '{}';
+        }
+        const result = await fetch('/api/v1/admin/servers/' + id + (deleting ? '' : '/' + action), options);
+        if (!result.ok) {
+          const reason = {401:'Sign in again.',403:'Permission denied.',409:'State changed. Refresh before retrying.'};
+          toast(label + ' failed. ' + (reason[result.status] || 'Check server status.'), 'error');
+          return;
+        }
+        if (document.querySelector('#srv-search')) await loadAdminTab('servers', {fromPopState:true});
+      } catch {
+        toast('Result unknown. Check server status before retrying.', 'error');
+      } finally {
+        pendingServers.delete(id);
+      }
     }
-    async function adminReleaseSrv(id) {
-      if (!(await confirmDialog('Release this server from quarantine?'))) return;
-      fetch('/api/v1/admin/servers/' + id + '/release', {method:'POST'})
-        .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.detail?.message || 'Error', 'error')))
-        .catch(e => toast('Network error: ' + e, 'error'));
+    function adminApproveSrv(id) {
+      return changeServer(id, 'approve', 'This consumes the owner’s stored consent. Tool release is separate.');
+    }
+    function adminRejectSrv(id) {
+      return changeServer(id, 'reject', 'This removes the server.');
+    }
+    function adminReleaseSrv(id) {
+      return changeServer(id, 'release', 'This lifts server quarantine.');
     }
     async function adminSetPublic(id, enable) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      if (!(await confirmDialog(enable
+      if (!(await confirmDialog(serverLabel(id) + ' — ' + (enable
           ? 'Make this server reachable by ALL authenticated users? (Read-only servers only.)'
-          : 'Make this server private again (explicit grants only)?'))) return;
+          : 'Make this server private again (explicit grants only)?'), {confirmLabel:enable ? 'Make public' : 'Make private'}))) return;
       fetch('/api/v1/admin/servers/' + id + '/public', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({enabled: enable})
@@ -362,22 +429,13 @@
         .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.detail || 'Error', 'error')))
         .catch(e => toast('Network error: ' + e, 'error'));
     }
-    async function adminQuarantineSrv(id) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      if (!(await confirmDialog('Quarantine this server? It will be blocked from invocations.'))) return;
-      fetch('/api/v1/admin/servers/' + id + '/quarantine', {method:'POST'})
-        .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.detail?.message || 'Error', 'error')))
-        .catch(e => toast('Network error: ' + e, 'error'));
+    function adminQuarantineSrv(id) {
+      return changeServer(id, 'quarantine', 'Invocations will be blocked.');
     }
-    async function adminDeleteSrv(id) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      if (!(await confirmDialog('Delete this server? This cannot be undone.'))) return;
-      fetch('/api/v1/admin/servers/' + id, {method:'DELETE'})
-        .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.detail?.message || 'Error', 'error')))
-        .catch(e => toast('Network error: ' + e, 'error'));
+    function adminDeleteSrv(id) {
+      return changeServer(id, 'delete', 'This cannot be undone.');
     }
     function adminSetMaintainers(id, current) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
       const raw = prompt('Maintainer client_ids, comma-separated (max 2):', current.join(', '));
       if (raw === null) return;
       const maintainers = raw.split(',').map(s => s.trim()).filter(Boolean);
@@ -388,11 +446,10 @@
         .catch(e => toast('Network error: ' + e, 'error'));
     }
     async function adminToggleDebug(id, enable) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
       const msg = enable
         ? 'Enable debug/maintenance mode for this server? Only the owner and maintainers will be able to invoke it while enabled.'
         : 'Go live? This exits maintenance mode and opens invocation to every entitled caller. Make sure verification has passed first.';
-      if (!(await confirmDialog(msg))) return;
+      if (!(await confirmDialog(serverLabel(id) + ' — ' + msg, {confirmLabel:enable ? 'Enable maintenance' : 'Go live'}))) return;
       fetch('/api/v1/servers/' + id + '/debug-mode', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({enabled: enable}),
@@ -402,7 +459,6 @@
     function adminVerifySrv(id) {
       // PRD-0012 C4: distinct from go-live — re-runs verification probes and
       // reports the result inline; a failure keeps the server in maintenance.
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
       fetch('/api/v1/servers/' + id + '/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}})
         .then(async r => {
           const d = await r.json().catch(() => ({}));
@@ -422,18 +478,17 @@
       // PRD-0012 C3: edits are never a silent overwrite — this always goes
       // through POST /request-change, which quarantines every tool and
       // demotes the server before re-verifying (or re-reviewing) the change.
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
       const url = prompt('New backend (upstream) URL:', currentUrl || '');
       if (url === null) return;
       const trimmed = url.trim();
       if (!trimmed) { toast('URL is required.', 'error'); return; }
-      const ipOnly = await confirmDialog(
-        'Did ONLY the address change (same code, e.g. IP/DNS rotation)?\n\n' +
-        'OK = yes, same code, address only — may auto-approve after re-verifying.\n' +
-        'Cancel = no, this is a code/config change — goes through full reviewer re-approval.',
-        {confirmLabel: 'Address only', cancelLabel: 'Code/config change', danger: false}
+      const choice = await confirmDialog(
+        'What changed for ' + serverLabel(id) + '? Address-only changes may be auto-approved after verification. Code or config changes require review.',
+        {confirmLabel: 'Address only', alternateLabel: 'Code/config change', danger: false}
       );
-      if (!(await confirmDialog('Submit this change? The server will be quarantined and re-verified' +
+      if (choice === false) return;
+      const ipOnly = choice === true;
+      if (!(await confirmDialog('Submit this change for ' + serverLabel(id) + '? The server will be quarantined and re-verified' +
           (ipOnly ? ' (auto-approve if nothing else changed).' : ', then a reviewer must re-approve.')))) return;
       fetch('/api/v1/servers/' + id + '/request-change', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -445,14 +500,12 @@
       // "Update from git & rebuild" — pulls latest from the linked repo and
       // rebuilds/restarts the container (ops-agent), then the backend's own
       // request-change contract re-verifies/re-reviews as needed.
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      if (!(await confirmDialog('Pull the latest commit and rebuild this server\'s container? It will be briefly unavailable.'))) return;
+      if (!(await confirmDialog(serverLabel(id) + ' — Pull the latest commit and rebuild this server\'s container? It will be briefly unavailable.'))) return;
       fetch('/api/v1/admin/servers/' + id + '/rebuild', {method: 'POST'})
         .then(r => r.ok ? loadAdminTab('servers') : r.json().then(d => toast(d.error?.message || d.detail?.message || d.detail || 'Error', 'error')))
         .catch(e => toast('Network error: ' + e, 'error'));
     }
     function adminViewLogs(id) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
       fetch('/api/v1/admin/servers/' + id + '/logs?tail=200', {credentials:'include'})
         .then(r => r.ok ? r.json() : r.json().then(d => { throw new Error(d.error?.message || d.detail?.message || d.detail || ('HTTP ' + r.status)); }))
         .then(d => {
@@ -475,42 +528,20 @@
         .catch(e => toast('Could not load logs: ' + e.message, 'error'));
     }
     function adminManageServerTools(sid) {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      // Inlines loadAdminTab's nav/breadcrumb-state logic instead of calling
-      // it directly — loadAdminTab also fires its OWN unfiltered fetch to
-      // the same #adm-content target, and firing a second (filtered) fetch
-      // right after it is a race: whichever response lands second wins the
-      // swap, so the unfiltered list could silently overwrite the filtered
-      // one depending on response timing. One fetch only, always filtered.
-      const group = _admGroupFor('tools');
-      const bc = document.getElementById('adm-breadcrumb-page');
-      if (bc) bc.textContent = _TAB_MAP['tools'] || 'tools';
-      document.querySelectorAll('.adm-nav-item').forEach(b => {
-        const match = b.getAttribute('onclick') && b.getAttribute('onclick').includes("'" + group.panels[0] + "'");
-        b.classList.toggle('active', match);
-        if (match) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); }
-        const dot = b.querySelector('.adm-nav-dot');
-        if (dot) dot.classList.toggle('active', match);
-      });
-      _renderTabsBar(group, 'tools');
-      htmx.ajax('GET', '/portal/fragments/admin/tools?server_id=' + sid, {target: '#adm-content', swap: 'innerHTML'})
-        .then(function() {
-          const content = document.getElementById('adm-content');
-          if (content) content.focus();
-        });
-      history.pushState({admTab: 'tools'}, '', '/portal/admin/tools');
+      loadAdminTab('tools', {serverId:sid});
     }
     function srvMenuToggle(evt, id) {
-      evt.stopPropagation();
-      const dd = document.getElementById('srv-dd-' + id);
-      if (!dd) return;
-      const visible = dd.style.display !== 'none';
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-      dd.style.display = visible ? 'none' : 'block';
+      const menu = document.getElementById('srv-dd-' + id);
+      const trigger = evt.target.closest('button');
+      trigger.focus();
+      trigger.setAttribute('aria-expanded', 'true');
+      menu.onclose = () => trigger.setAttribute('aria-expanded', 'false');
+      menu.showModal();
     }
-    document.addEventListener('click', function() {
-      document.querySelectorAll('.srv-dropdown').forEach(d => d.style.display='none');
-    });
+    document.body.addEventListener('click', e => {
+      const menu = e.target.closest('.srv-dropdown');
+      if (menu && e.target.closest('[data-act]')) menu.close();
+    }, true);
 
 // ---------------------------------------------------------------------------
 // Profile fragment: create MCP profile
@@ -824,15 +855,28 @@
       })).catch(e => showMsg(msgEl, 'err', 'Network error: ' + e));
     }
     async function toggleStatus(toolId, newStatus) {
-      if (!(await confirmDialog('Set tool status to "' + newStatus + '"?'))) return;
-      fetch('/api/v1/tools/' + toolId, {
-        method: 'PATCH',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({status: newStatus}),
-      }).then(r => {
-        if (r.ok) activateAdminTab('tools');
-        else r.json().then(d => toast('Error: ' + (d.detail?.message || d.detail || r.status), 'error'));
-      }).catch(e => toast('Network error: ' + e, 'error'));
+      const row = document.getElementById('tool-row-' + toolId);
+      if (!row || row.inert) return;
+      const name = row.querySelector('strong').textContent;
+      const action = newStatus === 'active' ? 'Activate' : 'Quarantine';
+      if (!await confirmDialog(action + ' ' + name + ' (' + toolId + ')?', {confirmLabel:action})) return;
+      row.inert = true;
+      try {
+        const result = await fetch('/api/v1/tools/' + toolId, {
+          method: 'PATCH',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({status:newStatus}),
+        });
+        if (!result.ok) {
+          toast('Tool update failed (' + result.status + '). Check the current status.', 'error');
+        } else if (row.isConnected) {
+          await loadAdminTab('tools', {serverId:history.state?.serverId, fromPopState:true});
+        }
+      } catch {
+        toast('Result unknown. Check tool status before retrying.', 'error');
+      } finally {
+        row.inert = false;
+      }
     }
     function showMsg(el, type, text) {
       if (!el) return;

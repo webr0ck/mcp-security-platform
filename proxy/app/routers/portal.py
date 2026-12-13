@@ -1135,7 +1135,13 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
     def _nav_group(group: dict, active_tab: str) -> str:
         active_panel = active_tab if active_tab in group["panels"] else None
         cls = "adm-nav-item active" if active_panel else "adm-nav-item"
-        dot_cls = "adm-nav-dot active" if active_panel else "adm-nav-dot"
+        icon = {
+            "security": "M12 2 3 6v6q1 6 9 10 8-4 9-10V6Z M8 12l3 3 5-6",
+            "servers": "M3 3h18v7H3z M3 14h18v7H3z M7 6.5h1 M7 17.5h1",
+            "access": "M14 14a6 6 0 1 0-4-4l-8 8v4h4v-3h3v-2z M16 8h.1",
+            "settings": "M3 7h3m6 0h9M3 17h9m6 0h3 M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M18 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+            "profile": "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21a8 7 0 0 1 16 0",
+        }[group["id"]]
         # Clicking a group jumps to its first panel; loadAdminTab resolves
         # the group/subtab bar from there (see Task 2).
         first_panel = group["panels"][0]
@@ -1150,7 +1156,9 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
         aria_current = ' aria-current="page"' if active_panel else ""
         return (
             f'<button class="{cls}"{aria_current} data-act="loadAdminTab" data-a0="{esc_py(first_panel)}">'
-            f'<span class="{dot_cls}"></span>{esc_py(group["label"])}{badge_html}</button>'
+            f'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            f'<path d="{icon}"/></svg>{esc_py(group["label"])}{badge_html}</button>'
         )
 
     nav_html = "".join(_nav_group(g, initial_tab) for g in _ADMIN_GROUPS)
@@ -1179,25 +1187,25 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
 
     {nav_html}
 
-    <div class="adm-user-panel u2" data-act="loadAdminTab" data-a0="profile"  title="View profile">
-      <div class="adm-avatar">{esc_py(initials)}</div>
-      <div>
-        <div class="adm-user-name">{esc_py(display_name)}</div>
-        <div class="adm-user-role">admin</div>
-      </div>
-    </div>
+    <button type="button" class="adm-user-panel u2" data-act="loadAdminTab" data-a0="profile"  title="View profile">
+      <span class="adm-avatar">{esc_py(initials)}</span>
+      <span>
+        <span class="adm-user-name">{esc_py(display_name)}</span>
+        <span class="adm-user-role">admin</span>
+      </span>
+    </button>
   </aside>
 
   <!-- Main area -->
-  <div class="adm-main">
+  <div class="adm-main" role="main">
     <!-- Topbar -->
     <div class="adm-topbar">
       <div class="adm-breadcrumb">
-        MCP Console <span class="adm-breadcrumb-sep">/</span>
+        <span class="console-label">MCP Console /</span>
         <span class="adm-breadcrumb-page" id="adm-breadcrumb-page">{esc_py(_TAB_MAP_PY.get(initial_tab, initial_tab))}</span>
       </div>
-      <a href="/portal/submit"  class="u3">
-        &#x2B; Submit MCP Server
+      <a href="/portal/submit"  class="u3" aria-label="Submit MCP Server">
+        &#x2B; Submit <span>MCP Server</span>
       </a>
     </div>
 
@@ -1218,7 +1226,7 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
 
     <!-- Content -->
     <div class="adm-body" id="adm-content" tabindex="-1" aria-live="polite" aria-busy="false"
-         hx-get="/portal/fragments/admin/{esc_py(initial_tab)}"
+         hx-sync="this:replace" hx-get="/portal/fragments/admin/{esc_py(initial_tab)}"
          hx-trigger="load"
          hx-swap="innerHTML">
       <div class="loading-state"><span class="spinner"></span> Loading…</div>
@@ -1245,7 +1253,7 @@ def _build_agent_shell(cid: str, roles: list) -> str:
   <script src="/static/portal.js" defer></script>
 </head>
 <body>
-<div class="portal-layout">
+<div class="portal-layout" role="main">
   <!-- Topbar -->
   <div class="portal-topbar">
     <div class="portal-logo">
@@ -1257,15 +1265,15 @@ def _build_agent_shell(cid: str, roles: list) -> str:
         <span class="portal-role-dot"></span>
         {esc_py(role_label.capitalize())}
       </div>
-      <div  class="u9"
+      <button type="button"  class="u9"
            hx-get="/portal/fragments/profile" hx-target="#portal-body" hx-swap="innerHTML"
            title="View profile">
-        <div class="portal-uid-block">
-          <div class="portal-uid">{esc_py(cid)}</div>
-          <div class="portal-uid-sub">service account</div>
-        </div>
-        <div class="adm-avatar">{esc_py(initials)}</div>
-      </div>
+        <span class="portal-uid-block">
+          <span class="portal-uid">{esc_py(cid)}</span>
+          <span class="portal-uid-sub">service account</span>
+        </span>
+        <span class="adm-avatar">{esc_py(initials)}</span>
+      </button>
     </div>
   </div>
 
@@ -2191,21 +2199,21 @@ async def _build_portal_access(
 
     home_html = f"""
     <div class="srv-strip">
-      <div class="srv-strip-cnt">{len(granted_svcs)} servers</div>
+      <div class="srv-strip-cnt">{len(allowed_tools)} tool{"s" if len(allowed_tools)!=1 else ""} granted</div>
       <div class="srv-strip-div"></div>
       <div class="srv-strip-item"><span class="dot-green"></span>{n_active} active</div>
       <div class="srv-strip-item"><span class="dot-red"></span>{n_suspended} suspended</div>
       <div class="srv-strip-item"><span class="dot-amber"></span>{n_awaiting} awaiting approval</div>
     </div>
     <div class="ss-home-tiles">
-      <div class="ss-home-tile" data-act="ssShowTab" data-a0="catalog">
-        <div class="ss-home-tile-val">{len(granted_svcs)}</div>
-        <div class="ss-home-tile-label">Servers you can use</div>
-      </div>
-      <div class="ss-home-tile" data-act="ssShowTab" data-a0="submit">
-        <div class="ss-home-tile-val u75" >{n_awaiting}</div>
-        <div class="ss-home-tile-label">Submissions in review</div>
-      </div>
+      <button class="ss-home-tile" data-act="ssShowTab" data-a0="catalog">
+        <span class="ss-home-tile-val">{n_active}</span>
+        <span class="ss-home-tile-label">Active servers</span>
+      </button>
+      <button class="ss-home-tile" data-act="ssShowTab" data-a0="submit">
+        <span class="ss-home-tile-val u75" >{sum(sub.get("submission_status") == "awaiting_review" for sub in my_submissions)}</span>
+        <span class="ss-home-tile-label">Submissions in review</span>
+      </button>
     </div>"""
 
     catalog_html = f"""
@@ -2241,30 +2249,9 @@ async def _build_portal_access(
     <!-- Hero -->
     <div class="portal-hero">
       <div>
-        <div class="portal-hero-title">Your access</div>
-        <div class="portal-hero-sub">Pick a profile, then choose which servers and tools can reach you on your behalf.</div>
+        <h1 class="portal-hero-title">Your access</h1>
+        <div class="portal-hero-sub">View your grants and manage which servers your agent can use.</div>
       </div>
-      <div class="portal-find-bar">
-        <div class="portal-find-orb"></div>
-        <span class="portal-find-text">Find a tool — e.g. <strong  class="u82">"send an email"</strong></span>
-      </div>
-    </div>
-
-    <!-- Profile bar -->
-    <div class="profile-bar">
-      <span class="profile-lbl">PROFILE</span>
-      <div class="profile-pills">
-        <button class="profile-pill active">
-          <span class="profile-pill-dot"></span>Production agent
-        </button>
-        <button class="profile-pill">Staging</button>
-        <button class="profile-pill">Analytics · read-only</button>
-        <button class="profile-pill profile-pill-new">+ New</button>
-      </div>
-      <span class="profile-summary">
-        Scopes <strong>{len(granted_svcs)} servers</strong>
-        · <strong>{len(allowed_tools)} tools</strong> granted
-      </span>
     </div>
 
     <div class="ss-tabs-bar" id="ss-tabs-bar">
@@ -2494,10 +2481,10 @@ async def fragment_admin_servers(request: Request):
         <div class="adm-attention">
           <div class="adm-attention-icon"><div class="adm-attention-diamond"></div></div>
           <div  class="u87">
-            <div class="adm-attention-title">{count} thing{"s" if count != 1 else ""} need your attention</div>
+            <div class="adm-attention-title">{count} server{"s" if count != 1 else ""} to review</div>
             <div class="adm-attention-body">{" · ".join(attention_items)}</div>
           </div>
-          <button class="adm-attention-btn">Review</button>
+          <button class="adm-attention-btn" data-act="filterSrv" data-self="1" data-a0="review">Review</button>
         </div>"""
 
     # Build table rows
@@ -2577,8 +2564,9 @@ async def fragment_admin_servers(request: Request):
             maint_json = esc_py(json.dumps(maintainers))
             action_html = (
                 f'<div  class="u91">'
-                f'<button class="btn-menu" data-act="srvMenuToggle" data-evt="1" data-a0="{sid}" aria-label="More actions" aria-haspopup="true">⋯</button>'
-                f'<div class="srv-dropdown u4" id="srv-dd-{sid}" >'
+                f'<button class="btn-menu" data-act="srvMenuToggle" data-evt="1" data-a0="{sid}" aria-label="More actions for {esc_py(s.name)}" aria-haspopup="dialog" aria-controls="srv-dd-{sid}" aria-expanded="false">⋯</button>'
+                f'<dialog class="srv-dropdown" id="srv-dd-{sid}" aria-label="Actions for {esc_py(s.name)}">'
+                f'<strong>{esc_py(s.name)}</strong><form method="dialog"><button>Close</button></form>'
                 f'<button data-act="htmxGet" data-a0="/portal/fragments/admin/detections?server_id={sid}">Detections</button>'
                 f'<button data-act="adminSetMaintainers" data-json="{esc_json_attr(sid, maintainers)}">Maintainers…</button>'
                 # PRD-0012 C3/C4: self-hosted-only actions. Edit endpoint/config
@@ -2605,7 +2593,7 @@ async def fragment_admin_servers(request: Request):
                 )
                 + f'<button data-act="adminQuarantineSrv" data-a0="{sid}">Quarantine</button>'
                 f'<button class="danger" data-act="adminDeleteSrv" data-a0="{sid}">Delete</button>'
-                f'</div></div>'
+                f'</dialog></div>'
             )
 
         # PRD-0012 C4: first-class maintenance banner — NOT buried in the ⋯
@@ -2681,18 +2669,20 @@ async def fragment_admin_servers(request: Request):
                 </div>"""
 
         rows_html.append(f"""
-        <div class="srv-card {row_cls}">
+        <div class="srv-card {row_cls}" data-status="{esc_py(st)}" data-server-id="{sid}">
           <div class="srv-card-top">
             <span class="srv-card-name">{esc_py(s.name or "")}</span>
             <span class="pill {pill_cls}"><span class="pill-dot"></span>{pill_label}</span>
           </div>
-          <div class="srv-card-meta">{esc_py(s.upstream_url or "—")} &middot; owner: {esc_py(s.owner_sub or "—")}</div>
+          <div class="srv-card-meta">{esc_py(s.upstream_url or "—")}<span>Owner · {esc_py(s.owner_sub or "—")}</span></div>
           <div class="srv-card-badges">
             <span class="mode-chip">{esc_py(mode_label)}</span>{risk_badge}{maint_badge}{public_badge}{attention_link}
             <span class="srv-card-updated">{esc_py(_fmt_time(s.updated_at))}</span>
           </div>
           {maint_banner_html}
-          <div class="srv-card-actions">{action_html}</div>
+          <div class="srv-card-actions">
+            <button class="btn-secondary" data-act="adminManageServerTools" data-a0="{sid}">View tools</button>
+            {action_html}</div>
         </div>""")
 
     rows_block = "".join(rows_html) if rows_html else (
@@ -2704,18 +2694,19 @@ async def fragment_admin_servers(request: Request):
 
     <!-- Toolbar -->
     <div class="srv-toolbar">
-      <div class="srv-toolbar-title">Server registry</div>
-      <div class="srv-count-chip">{total}</div>
-      <div  class="u5"></div>
+      <h1 class="srv-toolbar-title">Server registry</h1>
+      <output class="srv-count-chip" id="srv-count">{total}</output>
+      <button class="btn-register-srv" data-act="loadAdminTab" data-a0="submissions">Register server</button>
+      <input type="search" id="srv-search" placeholder="Search servers, URLs or owners…" aria-label="Search servers, URLs or owners">
       <div class="srv-seg-group" id="srv-seg">
         <button class="srv-seg-btn active" data-act="filterSrv" data-self="1" data-a0="">All</button>
         <button class="srv-seg-btn" data-act="filterSrv" data-self="1" data-a0="approved">Approved</button>
         <button class="srv-seg-btn" data-act="filterSrv" data-self="1" data-a0="pending">Pending</button>
         <button class="srv-seg-btn" data-act="filterSrv" data-self="1" data-a0="quarantined">Quarantined</button>
       </div>
-      <button class="btn-register-srv" data-act="loadAdminTab" data-a0="submissions">
-        <span>+</span>Register server
-      </button>
+    </div>
+    <div id="srv-empty" class="empty-state" hidden>
+      No matching servers. <button class="btn-secondary" data-act="filterSrv" data-self="1" data-a0="">Clear filters</button>
     </div>
 
     <!-- Card grid -->
@@ -3420,7 +3411,7 @@ async def fragment_admin_tools(request: Request, server_id: Optional[str] = Quer
 
     filter_banner = ""
     if server_id:
-        srv_label = esc_py(tools[0].server_name) if tools and tools[0].server_name else server_id
+        srv_label = esc_py(tools[0].server_name) if tools and tools[0].server_name else esc_py(server_id)
         filter_banner = (
             f'<div  class="u159">'
             f'Filtered to server <strong  class="u13">{srv_label}</strong> &middot; '
@@ -3451,7 +3442,7 @@ async def fragment_admin_tools(request: Request, server_id: Optional[str] = Quer
           <td>{_badge(mode, f"badge-mode-{mode.replace(' ', '_')}")}</td>
           <td  class="u160">{esc_py(t.upstream_url or "—")}</td>
           <td>
-            <button class="btn-secondary btn-sm" class="{'status-active-badge' if status == 'active' else ''}"
+            <button class="btn-secondary btn-sm"
                     data-act="toggleStatus" data-a0="{esc_py(tool_id)}" data-a1="{esc_py(toggle_action)}">{esc_py(toggle_label)}</button>
           </td>
         </tr>""")
@@ -5088,6 +5079,7 @@ async def submit_wizard_page(request: Request):
   <script src="/static/portal.js" defer></script>
   <style>
     {_CSS}
+    .wiz-header h1 {{ font-size:18px; }}
     .wiz-shell {{ max-width: 720px; margin: 0 auto; padding: 2rem 1.5rem; }}
     .wiz-header {{ display:flex; align-items:center; gap:1rem; margin-bottom:2rem; }}
     .wiz-steps {{ display:flex; gap:0; margin-bottom:2rem; }}
@@ -5129,15 +5121,25 @@ async def submit_wizard_page(request: Request):
                      margin-bottom:0.35rem; }}
     .scan-finding.block {{ background:#1a0000; color:#fca5a5; border:1px solid #7f1d1d; }}
     .scan-finding.warn  {{ background:#1a1000; color:#fde68a; border:1px solid #78350f; }}
+    .adm-layout.u269 {{ display:block; height:auto; overflow:visible; }}
+    .wiz-shell {{ width:100%; overflow-wrap:anywhere; }}
+    .wiz-shell :is(button,input,select,textarea) {{ max-width:100%; min-height:44px; }}
+    .wiz-header, .wiz-actions {{ flex-wrap:wrap; }}
+    @media(max-width:600px) {{
+      .wiz-shell {{ padding:16px; }}
+      .wiz-shell .mode-grid {{ grid-template-columns:1fr; }}
+      .wiz-shell :is(input,select,textarea) {{ font-size:16px; }}
+    }}
   </style>
+  <link rel="stylesheet" href="/static/portal.css">
 </head>
 <body>
 <div class="adm-layout u269" >
-  <div class="wiz-shell">
+  <div class="wiz-shell" role="main">
     <div class="wiz-header">
       <a href="/portal"  class="u270">&#x2190; Portal</a>
       <span  class="u271">/</span>
-      <span  class="u1">Submit MCP Server</span>
+      <h1 class="u1">Submit MCP Server</h1>
       <a href="/docs/user/self-service-onboarding.md" target="_blank" rel="noopener"
           class="u272">Walkthrough docs &#x2197;</a>
     </div>

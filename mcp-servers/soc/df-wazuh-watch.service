@@ -1,0 +1,24 @@
+[Unit]
+Description=Read one Wazuh window through the existing Pi MCP profile
+ConditionHost=monitor.example.invalid
+ConditionUser=!root
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i HOME=%h /usr/bin/python3 -E -B -S %h/.local/share/df-wazuh-watch/wazuh_timer.py
+SuccessExitStatus=2
+TimeoutStartSec=50s
+TimeoutStopSec=5s
+UMask=0077
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryMax=128M
+TasksMax=8
+CPUQuota=50%
+LimitCORE=0
+LimitFSIZE=128M
+StandardOutput=null
+StandardError=null

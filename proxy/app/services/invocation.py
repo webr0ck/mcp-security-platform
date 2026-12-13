@@ -33,6 +33,7 @@ import httpx
 from app.credential_broker.broker import CredentialBroker
 from app.credential_broker.registry import Registry
 from app.core.telemetry import telemetry
+from app.services.studio import is_studio_review
 
 logger = logging.getLogger(__name__)
 
@@ -1653,6 +1654,15 @@ async def invoke_tool(
                     if session_id:
                         forward_headers["Mcp-Session-Id"] = session_id
 
+                    # Keep discovery and credential handshakes on the normal 30 s budget.
+                    if is_studio_review(
+                        _otel_settings.PATROL_STUDIO_SERVER_ID,
+                        tool_server_id,
+                        injection_mode,
+                        json_rpc_request.get("method"),
+                        function_name,
+                    ):
+                        client.timeout = httpx.Timeout(30.0, read=130.0)
                     resp = await client.post(upstream_url, json=json_rpc_request, headers=forward_headers)
 
                     # Case-3 (3b) relay: a protected-resource upstream answers an

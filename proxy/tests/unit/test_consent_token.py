@@ -431,11 +431,18 @@ class TestMintConsentTokenRoute:
             ConsentRequest(action="change_mode")
 
     @pytest.mark.unit
-    def test_approve_body_requires_consent_token(self):
-        from pydantic import ValidationError
+    def test_approve_body_token_is_optional(self):
+        """Without a token the approve route falls back to the owner's stored consent."""
         from app.routers.server_registry import ApproveBody
+        assert ApproveBody().consent_token is None
+
+    @pytest.mark.unit
+    def test_consent_ttl_bounded(self):
+        from pydantic import ValidationError
+        from app.routers.server_registry import ConsentRequest
+        assert ConsentRequest(ttl_seconds=86400).ttl_seconds == 86400
         with pytest.raises(ValidationError):
-            ApproveBody()
+            ConsentRequest(ttl_seconds=86401)
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +457,7 @@ class TestApproveServerConsent:
 
     def _server_row(self, url: str = "https://safe-server.internal", owner: str = _OWNER_SUB, adapter_name = None, allowlist_entry = None):
         row = MagicMock()
-        row.__getitem__ = lambda self, i: [url, owner, adapter_name, allowlist_entry][i]
+        row.__getitem__ = lambda self, i: [url, owner, adapter_name, allowlist_entry, None, None, "draft"][i]
         return row
 
     @pytest.mark.unit
@@ -612,6 +619,73 @@ class TestApproveServerConsent:
         assert data["status"] == "approved"
         assert data["approved_by"] == _APPROVER_ID
         assert data["consent_jti"] == jti
+
+    def _approve_db(self, owner: str = _OWNER_SUB):
+        url_result = MagicMock()
+        url_result.fetchone.return_value = self._server_row(owner=owner)
+        update_result = MagicMock()
+        update_result.rowcount = 1
+        calls = []
+
+        async def _execute(*args, **kwargs):
+            calls.append(args)
+            return url_result if len(calls) == 1 else update_result
+
+        mock_db = AsyncMock()
+        mock_db.execute = _execute
+        mock_db.commit = AsyncMock()
+        mock_db.__aenter__ = AsyncMock(return_value=mock_db)
+        mock_db.__aexit__ = AsyncMock(return_value=False)
+        return mock_db
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_owner_cannot_approve_own_server(self):
+        from fastapi import HTTPException
+        from app.routers.server_registry import ApproveBody, approve_server
+
+        req = _make_request(roles=["platform_admin"], client_id=_OWNER_SUB)
+        with patch("app.routers.server_registry.AsyncSessionLocal", return_value=self._approve_db()), \
+             patch("app.routers.server_registry.validate_upstream_url_ssrf", new_callable=AsyncMock), \
+             patch("app.routers.server_registry.consume_stored_approve_consent",
+                   new_callable=AsyncMock, return_value="jti-x") as stored:
+            with pytest.raises(HTTPException) as exc:
+                await approve_server(_SERVER_ID, ApproveBody(), req)
+        assert exc.value.status_code == 409
+        assert "dual_control" in exc.value.detail
+        stored.assert_not_awaited()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_portal_approve_consumes_stored_owner_consent(self):
+        from app.routers.server_registry import ApproveBody, approve_server
+
+        req = _make_request(roles=["platform_admin"], client_id=_APPROVER_ID)
+        with patch("app.routers.server_registry.AsyncSessionLocal", return_value=self._approve_db()), \
+             patch("app.routers.server_registry.validate_upstream_url_ssrf", new_callable=AsyncMock), \
+             patch("app.routers.server_registry.consume_stored_approve_consent",
+                   new_callable=AsyncMock, return_value="jti-stored") as stored:
+            response = await approve_server(_SERVER_ID, ApproveBody(), req)
+        stored.assert_awaited_once_with(_SERVER_ID, _OWNER_SUB)
+        data = json.loads(response.body)
+        assert data["status"] == "approved"
+        assert data["consent_jti"] == "jti-stored"
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_portal_approve_without_stored_consent_rejected(self):
+        from fastapi import HTTPException
+        from app.routers.server_registry import ApproveBody, approve_server
+
+        req = _make_request(roles=["platform_admin"], client_id=_APPROVER_ID)
+        with patch("app.routers.server_registry.AsyncSessionLocal", return_value=self._approve_db()), \
+             patch("app.routers.server_registry.validate_upstream_url_ssrf", new_callable=AsyncMock), \
+             patch("app.routers.server_registry.consume_stored_approve_consent",
+                   new_callable=AsyncMock, return_value=None):
+            with pytest.raises(HTTPException) as exc:
+                await approve_server(_SERVER_ID, ApproveBody(), req)
+        assert exc.value.status_code == 409
+        assert "owner_consent_required" in exc.value.detail
 
     @pytest.mark.unit
     @pytest.mark.asyncio
