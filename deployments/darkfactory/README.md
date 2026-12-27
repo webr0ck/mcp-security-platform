@@ -19,7 +19,7 @@ client ──TCP──> vm-mcp host nginx (stream, PROXY v2) ──> 127.0.0.1:1
 | Service | Why it differs from engine/standard |
 |---|---|
 | host relay | Rootless podman forwarding hides the client address; the relay passes it in a PROXY v2 header so allow/deny and rate limits see the real client |
-| gateway | `:443` OAuth/MCP/portal/Keycloak with no client-cert request (Schannel clients break on an optional one); `:8445` requires a step-ca client cert for `/api/v1/tools/`. Admin surfaces of the platform and Keycloak: house, tailnet and vm-dev only |
+| gateway | `:443` OAuth/MCP/portal/Keycloak with no client-cert request (Schannel clients break on an optional one); `:8445` requires a step-ca client cert for `/api/v1/tools/` and accepts exact `/mcp` only from vm-dev with subject `CN=df-clean-publisher`. Admin surfaces of the platform and Keycloak: house, tailnet and vm-dev only |
 | keycloak | `start` on its own Postgres, not `start-dev`/H2 (INSTALL.md H-04): users survive a restart |
 | vault | File storage, self-unsealing, proxy token scoped to its own KV paths (`vault/proxy-policy.hcl`), not root (H-05) |
 | opa | Signed bundle (INV-012) built on vm-mcp by `init.sh`. No API token: engine's `--authorization=basic` ships no `system.authz` and denies the proxy; OPA is instead only on `proxy-opa-net` |
@@ -99,3 +99,13 @@ Done when, without changing gateway code:
 Registration needs the LLM auditor (`REQUIRE_LLM_AUDIT=true` in production).
 Until `llm-shim` holds a factory LLM lease, registration answers 503 and
 everything already registered keeps working.
+
+
+### Clean publisher
+
+The dedicated listener accepts the exact MCP path with no query. It forwards
+only the verified certificate identity, removes alternate credentials and
+disables upstream retries. The proxy still requires an assigned role,
+entitlement and OPA authorization. A publisher is not a registry admin.
+Confirm the unauthenticated request fails, the ordinary portal stays healthy
+and a client without role assignment is denied by RBAC after TLS succeeds.
