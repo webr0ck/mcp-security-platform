@@ -53,3 +53,17 @@ IP SAN and the server leaf. Control pins the proxy leaf. Both certificates
 require explicit non-CA basic constraints and a single matching TLS EKU.
 The service uses TLS 1.3, stateless MCP and the dark-factory-clean-control
 assertion audience. A failed receipt requires reconciliation before retry.
+
+### Inactive image on vm-mcp
+
+Run `scripts/build-clean-proxy FACTORY_CHECKOUT` on vm-dev. Use a full
+Dark Factory checkout containing the pinned commit. The build checks
+the deployed router and invocation files against the expected base.
+It uses the running image ID as the parent, adds only pinned source
+files and never pulls images or transfers a working tree.
+
+The import check runs as UID 1001 with a read-only filesystem, no network,
+no extra capabilities and no service credentials. The script tags a
+candidate only after the check passes. It never replaces the running
+container. Worker startup must still supply the trusted providers and
+install the reviewed binding. Do not use the image tag as release approval.

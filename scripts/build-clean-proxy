@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Build and inspect an inactive proxy candidate on the managed rootless host."""
+
+import argparse
+import hashlib
+import io
+import shlex
+import socket
+import subprocess
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "5c98591"
+PROXY = "556dfc61b016454bece8f279e8286e2fd6b9f5c2"
+FACTORY = "ae5f80ba825c8b99e0effa662d50cad57b633cce"
+PROXY_FILES = (
+    "app/routers/mcp_server.py",
+    "app/services/invocation.py",
+    "app/services/clean_publication.py",
+)
+FACTORY_FILES = (
+    "__init__",
+    "clean_platform",
+    "clean_transport",
+    "identity",
+    "models",
+    "store",
+    "credentials/__init__",
+    "credentials/identity",
+    "credentials/peer",
+    "credentials/leases",
+)
+
+
+def source(repo: Path, rev: str, name: str) -> bytes:
+    return subprocess.check_output(
+        ["git", "show", rev + ":" + name],
+        cwd=repo,
+    )
+
+
+def bundle(factory: Path, image: str) -> bytes:
+    files = {f: source(ROOT, PROXY, "proxy/" + f) for f in PROXY_FILES}
+    for mod in FACTORY_FILES:
+        name = "dark_factory/" + mod + ".py"
+        files[name] = source(factory, FACTORY, "src/" + name)
+    files["Containerfile"] = (
+        f"FROM {image}\n"
+        f"LABEL clean.proxy={PROXY} clean.factory={FACTORY}\n"
+        "COPY --chown=0:0 app/ /app/app/\n"
+        "COPY --chown=0:0 dark_factory/ /app/dark_factory/\n"
+        "USER 1001:1001\n"
+    ).encode()
+    output = io.BytesIO()
+    with tarfile.open(mode="w", fileobj=output) as archive:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(data))
+    return output.getvalue()
+
+
+def remote(cmd: str, data: bytes = b"") -> str:
+    invocation = "cd / && sudo -n -u mcp env XDG_RUNTIME_DIR=/run/user/1010 bash -ec "
+    return (
+        subprocess.check_output(
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ForwardAgent=no",
+                "webr0ck@10.77.30.30",
+                invocation
+                + shlex.quote(
+                    'set -uo pipefail; cd "$HOME"; test "$(hostname -s)" = vm-mcp; '
+                    + cmd
+                ),
+            ],
+            input=data,
+            timeout=180,
+        )
+        .decode()
+        .strip()
+    )
+
+
+def build(factory: Path) -> None:
+    if socket.gethostname().split(".")[0] != "vm-dev":
+        raise RuntimeError("management host required")
+    inspect = "podman inspect mcp-proxy --format '{{.Image}} {{.Id}}'"
+    initial = remote(inspect)
+    image, container = initial.split()
+    if len(image) != 64 or not all(x in "0123456789abcdef" for x in image):
+        raise ValueError("invalid base image")
+    for name in PROXY_FILES[:2]:
+        expected = hashlib.sha256(source(ROOT, BASE, "proxy/" + name)).hexdigest()
+        if remote("podman exec mcp-proxy sha256sum " + name).split()[0] != expected:
+            raise RuntimeError("unexpected deployed proxy revision")
+    data = bundle(factory, image)
+    digest = hashlib.sha256(data).hexdigest()
+    tag = "localhost/clean-proxy-candidate:" + digest[:20]
+    print("context", digest, flush=True)
+    built = remote("podman build --network=none --pull=never -q -", data)
+    if len(built) != 64 or not all(x in "0123456789abcdef" for x in built):
+        raise RuntimeError("invalid build identifier")
+    probe = """
+from app.services.invocation import invoke_tool
+from app.services.clean_publication import Binding, bind_private_control, dispatch
+from dark_factory.clean_platform import assignment_resolver, publish
+from dark_factory.clean_transport import PrivateControl
+from dark_factory.identity import CLEAN_AUDIENCE
+import os
+if os.getuid()!=1001 or CLEAN_AUDIENCE!="dark-factory-clean-control":
+    raise RuntimeError("unexpected proxy runtime")
+print("adapter import OK")
+"""
+    print(
+        remote(
+            "podman run --rm --network=none --read-only --cap-drop=all "
+            "--security-opt=no-new-privileges --entrypoint python "
+            + built
+            + " -B -c "
+            + shlex.quote(probe)
+        )
+    )
+    if remote(inspect) != initial:
+        raise RuntimeError("live deployment changed during build")
+    remote(f"podman tag {built} {tag}")
+    print(tag, remote("podman image inspect " + tag + " --format '{{.Id}}'"))
+    print("live container unchanged", container)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("factory", type=Path)
+    build(parser.parse_args().factory)
