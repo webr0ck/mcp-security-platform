@@ -111,12 +111,14 @@ async def dispatch(
     marker = "clean.publish:" + release["sha256"]
     submitted = False
 
+    async def authorize(request_id: str) -> None:
+        if not await audit("allow", marker + ":authorized:" + request_id):
+            raise PermissionError("audit unavailable")
+
     async def forward(name: str, private: dict[str, Any]) -> Any:
         nonlocal submitted
         if submitted:
             raise PermissionError("duplicate submission")
-        if not await audit("allow", marker + ":authorized:" + private["request_id"]):
-            raise PermissionError("audit unavailable")
         submitted = True
         return await binding.forward(name, private)
 
@@ -129,6 +131,7 @@ async def dispatch(
             resolve=binding.resolve,
             leases=binding.leases,
             key=binding.key,
+            authorize=authorize,
             forward=forward,
         )
         if not submitted or result not in [

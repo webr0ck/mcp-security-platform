@@ -99,10 +99,18 @@ async def test_adapter(mode):
         ctx.principal_id, principal, "school", "a" * 64, "clean.publish", now, now + 45
     )
     binding.resolve.side_effect = [decision, None if mode == "revoked" else decision]
+    binding.leases.reserve_publication.return_value = True
     binding.leases.verify.return_value = LeaseClaims(
         {
             "sub": "spiffe://darkfabric.home.arpa/agent/ops",
             "task_id": "task",
+            "clean_approval": dict(
+                approval_id="0" * 26, request_id=None, expires=now + 45,
+                params=dict(ctx.params, project="school", principal_id=ctx.principal_id,
+                            review_sha256="a" * 64, manifest_sha256="b" * 64,
+                            placement_sha256="e" * 64, previous=None,
+                            policy_sha256="c" * 64),
+            ),
             "project_id": "school",
             "identity_epoch": 1,
             "allowed_tool_classes": ["clean.publish"],
@@ -132,6 +140,7 @@ async def test_adapter(mode):
         with pytest.raises(PermissionError):
             await dispatch(ctx, "mtls", binding, audit)
         binding.forward.assert_not_awaited()
+        binding.leases.reserve_publication.assert_not_called()
     elif mode == "ok":
         response = await dispatch(ctx, "mtls", binding, audit)
         assert json.loads(response["result"]["content"][0]["text"]) == receipt
