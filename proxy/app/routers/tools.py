@@ -92,6 +92,12 @@ async def register_tool(
             detail={"code": "VALIDATION_ERROR", "message": str(exc)},
         )
 
+    publication_server = None
+    if tool_in.name == "clean_publish":
+        from app.services.clean_registry import publication_target
+
+        publication_server = publication_target(raw_body)
+
     # Duplicate check (name + version)
     dup_result = await db.execute(
         text(
@@ -173,6 +179,13 @@ async def register_tool(
             tool_in.source_repo,
         )
 
+    if publication_server:
+        from app.services.clean_registry import lock_publication_server
+
+        if risk_level != "critical" or initial_status != "quarantined":
+            raise HTTPException(503, "Publication risk floor unavailable")
+        await lock_publication_server(db, publication_server, raw_body)
+
     # Generate and sign SBOM (INV-006)
     bom_document, schema_hash, sbom_signature = generate_cyclonedx_sbom(
         tool_id=tool_id,
@@ -200,12 +213,12 @@ async def register_tool(
                   (tool_id, name, version, description, schema, status,
                    risk_score, risk_level, risk_reasons, upstream_url,
                    source_repo, source_commit, tags, metadata,
-                   registered_by, created_at, updated_at)
+                   registered_by, created_at, updated_at, server_id)
                 VALUES
                   (:tool_id, :name, :version, :description, :schema, :status,
                    :risk_score, :risk_level, CAST(:risk_reasons AS jsonb), :upstream_url,
                    :source_repo, :source_commit, :tags, CAST(:metadata AS jsonb),
-                   :registered_by, :created_at, :created_at)
+                   :registered_by, :created_at, :created_at, :server_id)
                 """
             ),
             {
@@ -223,6 +236,7 @@ async def register_tool(
                 "source_commit": tool_in.source_commit,
                 "tags": tool_in.tags,
                 "metadata": json.dumps(tool_in.metadata),
+                "server_id": publication_server,
                 "registered_by": client_id,
                 "created_at": registered_at,
             },
@@ -1959,6 +1973,15 @@ async def _run_tool_discovery(
     logger = logging.getLogger(__name__)
     client_id = actor_client_id
 
+    from os import getenv
+
+    try:
+        dedicated = uuid.UUID(str(server_id)) == uuid.UUID(getenv("CLEAN_PUBLICATION_SERVER_ID", ""))
+    except ValueError:
+        dedicated = False
+    if dedicated:
+        raise HTTPException(403, "Publication server does not support discovery")
+
     # Step 1: Fetch and validate server
     try:
         result = await db.execute(
@@ -2167,6 +2190,9 @@ async def _run_tool_discovery(
 
     for tool_data in tools_list:
         tool_name = tool_data.get("name")
+        if tool_name == "clean_publish":
+            skipped_tools.append({"name": tool_name, "reason": "reserved for reviewed registration"})
+            continue
         if not tool_name:
             logger.warning("Skipping tool with no name from upstream")
             skipped_tools.append({"name": "(unnamed)", "reason": "upstream returned a tool with no name"})

@@ -384,6 +384,10 @@ async def run_audit(
             scan_floor["scanned_at"], scan_floor["scan_commit"],
         )
 
+    if tool_name == "clean_publish":
+        combined_score = max(combined_score, settings.OLLAMA_CRITICAL_RISK_THRESHOLD)
+        static_result = {**static_result, "publication_risk_floor": "critical"}
+
     risk_level = _score_to_risk_level(combined_score)
 
     # Step 4: Build findings from risk flags

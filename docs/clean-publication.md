@@ -67,3 +67,20 @@ no extra capabilities and no service credentials. The script tags a
 candidate only after the check passes. It never replaces the running
 container. Worker startup must still supply the trusted providers and
 install the reviewed binding. Do not use the image tag as release approval.
+
+### Reserved registration
+
+Provision CLEAN_PUBLICATION_SERVER_ID as a canonical UUID and
+CLEAN_PUBLICATION_PORT as the approved private control port on the proxy.
+Use a dedicated server with a passed scan of the exact Dark Factory
+source commit and matching repository URL. The server must already be
+approved. Generic discovery cannot onboard the reserved tool.
+
+The reviewed registration body is bundled as app/services/clean-publish.json.
+Replace only upstream_url with https://10.77.20.10:PORT/mcp using the
+approved port. Submit with the administrative registration workflow.
+The image verifies the entire document and locks the server row before
+creating the linked tool, signed SBOM and audit record. Registration and
+subsequent audits apply a critical risk floor. Verify quarantine before
+the independent onboarding decision. A registration does not install
+a runtime binding or grant invocation rights.
