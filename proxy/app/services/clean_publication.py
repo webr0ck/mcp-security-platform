@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from app.services.taint_floor import binary_integrity
@@ -30,6 +31,44 @@ class Binding:
     leases: Any = field(repr=False)
     key: bytes = field(repr=False)
     forward: Any = field(repr=False)
+
+
+def bind_private_control(
+    app: Any,
+    *,
+    tool_id: str,
+    server_id: str,
+    ca_id: str,
+    host: str,
+    port: int,
+    directory: Path,
+    store: Any,
+    lookup: Any,
+    leases: Any,
+) -> None:
+    """Configure one immutable publication binding during trusted worker startup."""
+    from dark_factory.clean_platform import assignment_resolver
+    from dark_factory.clean_transport import PrivateControl
+
+    if getattr(app.state, "clean_publication", None) is not None:
+        raise RuntimeError("publication already configured")
+    if not (tool_id and server_id and re.fullmatch(r"[A-Za-z0-9_.-]+", ca_id)):
+        raise ValueError("missing pinned registry identity")
+    key = (directory / "publication.key").read_bytes()
+    if len(key) < 32:
+        raise ValueError("invalid publication key")
+    transport = PrivateControl(
+        host, port, directory / "proxy.crt", directory / "proxy.key", directory / "server.crt"
+    )
+    app.state.clean_publication = Binding(
+        tool_id,
+        server_id,
+        f"agent:{ca_id}:df-clean-publisher",
+        assignment_resolver(store, lookup),
+        leases,
+        key,
+        transport,
+    )
 
 
 async def dispatch(

@@ -89,7 +89,7 @@ async def test_invalid_context(change):
 async def test_adapter(mode):
     platform = pytest.importorskip("dark_factory.clean_platform")
     from dark_factory.credentials.leases import LeaseClaims
-    from dark_factory.identity import PrincipalAssertionVerifier
+    from dark_factory.identity import CLEAN_AUDIENCE, PrincipalAssertionVerifier
 
     ctx = context()
     binding = build(ctx)
@@ -114,7 +114,7 @@ async def test_adapter(mode):
     async def forward(name, private):
         assert audit.await_count == 1
         assert name == "clean_publish"
-        proof = PrincipalAssertionVerifier(binding.key).verify(
+        proof = PrincipalAssertionVerifier(binding.key, audience=CLEAN_AUDIENCE).verify(
             private["principal_assertion"],
             request_id=private["request_id"],
             tool="clean.publish",

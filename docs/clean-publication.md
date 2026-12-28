@@ -37,3 +37,19 @@ An authorization audit event precedes submission. A second event records
 the outcome. A timeout, invalid receipt or loss of the response after
 submission requires reconciliation at control before another attempt.
 The only public receipt fields are app, sha256 and status.
+
+## Pinned private transport
+
+Call `bind_private_control` from trusted worker startup after authenticating
+the task and lease providers. Pass the reviewed tool and server IDs, the
+gateway CA identifier, the fixed private IPv4 address and port, the protected
+credential directory, read-only control store, lookup and harness client.
+The helper installs one binding. No environment flag auto-enrolls a release.
+
+The directory contains proxy.crt, proxy.key, the pinned server.crt and a
+dedicated publication.key shared only with the private listener. Never reuse
+the ordinary agent gateway signing key. PrivateControl verifies the control
+IP SAN and the server leaf. Control pins the proxy leaf. Both certificates
+require explicit non-CA basic constraints and a single matching TLS EKU.
+The service uses TLS 1.3, stateless MCP and the dark-factory-clean-control
+assertion audience. A failed receipt requires reconciliation before retry.
