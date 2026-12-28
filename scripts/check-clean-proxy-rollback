@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Exercise a user timer against disposable, disconnected copies of both images.
+set -euo pipefail
+[[ $(hostname -s) == vm-dev && $1 =~ ^[a-f0-9]{64}$ ]]
+ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no webr0ck@10.77.30.30 \
+    "cd / && sudo -n -u mcp env XDG_RUNTIME_DIR=/run/user/1010 bash -se -- $1" <<'REMOTE'
+set -euo pipefail
+cd "$HOME"
+[[ $(hostname -s) == vm-mcp && $(id -u) == 1010 ]]
+[[ $(loginctl show-user mcp -p Linger --value) == yes ]]
+live() { podman inspect mcp-proxy --format '{{.Id}} {{.Image}} {{.State.Health.Status}}'; }
+original=$(live)
+read -r active base health <<< "$original"
+[[ $health == healthy && $base != "$1" ]]
+unit=df-proxy-check-$(cat /proc/sys/kernel/random/uuid)
+create() {
+    podman create --pull=never --name "$unit-$1" --network=none --read-only \
+        --cap-drop=all --security-opt=no-new-privileges --no-healthcheck \
+        --entrypoint python "$2" -IB -c 'import signal,time; signal.signal(signal.SIGTERM, lambda *_: exit(0)); time.sleep(120)'
+}
+cleanup() {
+    systemctl --user stop "$unit.timer" 2>/dev/null || true
+    for id in "${old:-}" "${new:-}"; do
+        if [[ $id =~ ^[a-f0-9]{64}$ && $id != "$active" ]]; then
+            podman rm -ft 1 "$id" >/dev/null
+        fi
+    done
+    systemctl --user stop "$unit.service" 2>/dev/null || true
+}
+trap cleanup EXIT
+old=$(create previous "$base")
+new=$(create candidate "$1")
+[[ $old =~ ^[a-f0-9]{64}$ && $new =~ ^[a-f0-9]{64}$ && $old != "$active" && $new != "$active" ]]
+running() { podman inspect --format '{{.State.Running}}' "$1"; }
+podman start "$old" >/dev/null
+[[ $(running "$old") == true ]]
+systemd-run --user --quiet --property=Type=oneshot --property=RemainAfterExit=yes --unit="$unit" --on-active=12s --timer-property=AccuracySec=1s \
+    bash -ec 'podman stop -t 1 "$1" && podman start "$2"' rollback "$new" "$old"
+systemctl --user is-active --quiet "$unit.timer"
+podman stop -t 1 "$old" >/dev/null
+podman start "$new" >/dev/null
+[[ $(running "$new") == true && $(running "$old") == false ]]
+echo "candidate running, automatic recovery armed"
+for attempt in {1..25}; do
+    if [[ $(running "$old") == true && $(running "$new") == false ]]; then
+        [[ $(systemctl --user show "$unit.service" -p SubState --value) == exited ]] || { sleep 1; continue; }
+        sleep 2
+        [[ $(running "$old") == true && $(live) == "$original" ]]
+        echo "timer restored previous container, candidate stopped, production unchanged and healthy"
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
+REMOTE
