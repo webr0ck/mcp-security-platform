@@ -1,0 +1,39 @@
+# Clean publication
+
+This code is disabled without a site binding. The registry is not an
+authorization source for an individual release. No startup code creates
+an assignment, entitlement, secret or approval.
+
+The proxy reserves both the registered name and the requested function
+name `clean_publish`. Only direct MCP calls can supply the platform
+binding. REST, test, alias, meta-tool and retry paths fail closed. The
+ordinary status, maintenance, freshness, entitlement, taint and OPA stages
+run first. The proxy never sends this call to the generic upstream URL.
+
+## Deployment prerequisites
+
+1. Include the reviewed Dark Factory adapter in the proxy image. Verify
+   the adapter import in that image and run the adapter tests without skips.
+2. Register a dedicated, server-linked tool under independent platform
+   review. Verify the actual registry risk is critical. A metadata label
+   alone does not set risk. Enable the taint floor and confirm server
+   integrity and a clean session. Do not grant a shared server entitlement.
+3. Trusted startup code must set `app.state.clean_publication` to a
+   `Binding` from `app.services.clean_publication` on each worker. Pin
+   the approved tool ID, server ID and typed mTLS principal ID. Use
+   `dark_factory.clean_platform.assignment_resolver` with a read-only
+   control store and the authenticated task lookup. Supply an authenticated
+   HarnessLeases client and a protected assertion key. Never accept these
+   dependencies from request parameters or registry metadata.
+4. Bind forward to a single pinned, mutually authenticated private control
+   endpoint. It must accept the function name and private arguments,
+   return only the decoded receipt, suppress request bodies in logs and
+   disable retries, redirects and proxy inheritance. Reject generic routing.
+5. Confirm independent review, rollback readiness and operator entitlement
+   before enabling the dedicated caller. Verify discovery and use an
+   isolated canary before switching a stateful application.
+
+An authorization audit event precedes submission. A second event records
+the outcome. A timeout, invalid receipt or loss of the response after
+submission requires reconciliation at control before another attempt.
+The only public receipt fields are app, sha256 and status.

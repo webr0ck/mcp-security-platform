@@ -267,3 +267,24 @@ class TestAllowedPathStillReachesEverything:
         probes = _Probes()
         await _run(inv, _tool(), stubs, probes)
         assert probes.forwarded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry,function", [
+    ("clean_publish", "clean_publish"),
+    ("clean_publish", "alias"),
+    ("alias", "clean_publish"),
+])
+async def test_unbound_publication_never_uses_generic_transport(registry, function):
+    stubs, denied = _make_stubs(opa_allow=True)
+    inv = _fresh(stubs)
+    probes = _Probes()
+    record = _tool(status="active", with_credential=True)
+    record["name"] = registry
+    rpc = _rpc()
+    rpc["params"]["name"] = function
+    with patch(__name__ + "._rpc", return_value=rpc), pytest.raises(denied) as exc:
+        await _run(inv, record, stubs, probes)
+    assert exc.value.reasons == ["publication_denied"]
+    assert not probes.credential_fetched
+    assert not probes.forwarded

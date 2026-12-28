@@ -615,6 +615,8 @@ async def _invoke_registry_tool(
     client_roles: list[str],
     request: Request,
     request_id: str,
+    *,
+    direct_publication: bool = False,
 ) -> dict:
     """Shared invoke_tool() wiring for the direct tools/call dispatch path.
 
@@ -626,6 +628,12 @@ async def _invoke_registry_tool(
 
     async with _INVOKE_SEMAPHORE:
         return await inv_svc.invoke_tool(
+            publication_auth=(
+                getattr(request.state, "auth_method", None) if direct_publication else None
+            ),
+            publication_binding=(
+                getattr(request.app.state, "clean_publication", None) if direct_publication else None
+            ),
             tool_record=tool_record,
             json_rpc_request=json_rpc_request,
             client_id=client_id,
@@ -745,7 +753,8 @@ async def _route_to_registry(name: str, args: dict, request: Request, req_id: An
 
     try:
         upstream = await _invoke_registry_tool(
-            tool_record, json_rpc_request, client_id, client_roles, request, request_id
+            tool_record, json_rpc_request, client_id, client_roles, request, request_id,
+            direct_publication=(name == "clean_publish"),
         )
     except Exception as exc:
         from app.services.entitlement import NotEntitledError
@@ -863,7 +872,7 @@ async def _route_to_registry(name: str, args: dict, request: Request, req_id: An
         # doesn't recognize as one of its own tools (real names are e.g.
         # "list_repos"). On that specific bounce, resolve the upstream's real
         # primary tool name and retry once before surfacing a deny.
-        if "unknown tool" in str(err.get("message", "")).lower():
+        if name != "clean_publish" and "unknown tool" in str(err.get("message", "")).lower():
             resolved_name = await _resolve_upstream_subtool_name(
                 tool_record, client_id, client_roles, request, request_id
             )

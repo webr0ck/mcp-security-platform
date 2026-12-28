@@ -1088,6 +1088,8 @@ async def invoke_tool(
     profile_uuid: str | None = None,
     principal_issuer: str | None = None,
     principal_display_sub: str | None = None,
+    publication_auth: str | None = None,
+    publication_binding: Any = None,
 ) -> dict[str, Any]:
     """
     Execute the full tool invocation pipeline.
@@ -1279,6 +1281,29 @@ async def invoke_tool(
             session_jti=session_jti,
         )
         raise OPADenyError(opa_result["reasons"])
+
+    if tool_name == "clean_publish" or function_name == "clean_publish":
+        from app.services.clean_publication import dispatch
+
+        async def record_publication(outcome: str, notice: str) -> str:
+            return await _emit_audit_event(
+                tool_id=str(tool_id), tool_name=tool_name,
+                tool_version=tool_record.get("version"), client_id=client_id,
+                outcome=outcome, deny_reasons=[notice] if outcome == "deny" else [],
+                request_id=request_id, latency_ms=0, anomaly_score=anomaly_score,
+                opa_decision_id=opa_decision_id, is_testing=is_testing,
+                source_ip=source_ip, principal_type=principal_type, principal_id=principal_id,
+                roles=client_roles, session_jti=session_jti, notices=[notice],
+            )
+
+        try:
+            return await dispatch(
+                ctx,
+                publication_auth if opa_result["allow"] is True and not _SKIP_AUDIT_DB_WRITE else None,
+                publication_binding, record_publication,
+            )
+        except PermissionError:
+            raise OPADenyError(["publication_denied"]) from None
 
     # -------------------------------------------------------------------------
     # Step 3a-pre: fetch the registered upstream allowlist CIDR (Task 3.1 /
