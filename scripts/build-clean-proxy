@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "5c98591"
-PROXY = "556dfc61b016454bece8f279e8286e2fd6b9f5c2"
-FACTORY = "ae5f80ba825c8b99e0effa662d50cad57b633cce"
+PROXY = "1b891dce57975d801f7250c6db6a568f1259087d"
+FACTORY = "e3b481a01ebb40f625315e9bd8fcd82932396be8"
 PROXY_FILES = (
     "app/routers/mcp_server.py",
     "app/services/invocation.py",
