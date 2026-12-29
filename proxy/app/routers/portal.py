@@ -1095,6 +1095,13 @@ async def portal_shell(request: Request):
     return HTMLResponse(content=_build_agent_shell(cid, roles))
 
 
+@router.get("/my-submissions", response_class=HTMLResponse)
+async def my_submissions_page(request: Request):
+    """Open the authenticated owner's submissions, including after sign-in."""
+    _require_portal_access(request)
+    return HTMLResponse(content=_build_agent_shell(_client_id(request), _roles(request), submissions=True))
+
+
 @router.get("/admin/{tab}", response_class=HTMLResponse)
 async def portal_admin_tab(tab: str, request: Request):
     """Direct URL for admin tabs — /portal/admin/limits etc."""
@@ -1181,6 +1188,9 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
     </div>
 
     {nav_html}
+    <a class="adm-nav-item" href="/portal/my-submissions">
+      <span class="adm-nav-dot"></span>My submissions
+    </a>
 
     <div class="adm-user-panel u2" data-act="loadAdminTab" data-a0="profile"  title="View profile">
       <div class="adm-avatar">{esc_py(initials)}</div>
@@ -1232,7 +1242,7 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
 </html>"""
 
 
-def _build_agent_shell(cid: str, roles: list) -> str:
+def _build_agent_shell(cid: str, roles: list, *, submissions: bool = False) -> str:
     """Full-page user portal layout."""
     initials = "".join(w[0].upper() for w in cid.replace("-", " ").split()[:2]) or "?"
     role_label = next((r for r in roles if r in ("agent", "admin", "auditor", "reviewer")), roles[0] if roles else "user")
@@ -1256,6 +1266,7 @@ def _build_agent_shell(cid: str, roles: list) -> str:
       <div class="portal-logo-name u1" >MCP Security Platform</div>
     </div>
     <div class="portal-user-area">
+      {'<a class="btn-secondary" href="/portal/admin/servers">Admin console</a>' if 'admin' in roles else ''}
       <div class="portal-role-chip">
         <span class="portal-role-dot"></span>
         {esc_py(role_label.capitalize())}
@@ -1274,7 +1285,7 @@ def _build_agent_shell(cid: str, roles: list) -> str:
 
   <!-- Body -->
   <div class="portal-body" id="portal-body" tabindex="-1" aria-live="polite" aria-busy="false"
-       hx-get="/portal/fragments/my-access"
+       hx-get="/portal/fragments/my-access{'?view=submissions' if submissions else ''}"
        hx-trigger="load"
        hx-swap="innerHTML">
     <div class="loading-state"><span class="spinner"></span> Loading your access…</div>
@@ -1475,7 +1486,8 @@ async def fragment_my_access(request: Request):
     from app.services.invocation import ProfileLookupError
     try:
         html = await _build_portal_access(
-            cid, api_key, _is_auditor_only(request), profile_uuid=profile_uuid
+            cid, api_key, _is_auditor_only(request), profile_uuid=profile_uuid,
+            show_submissions=request.query_params.get("view") == "submissions",
         )
     except ProfileLookupError:
         # INV-015 fail-closed: we cannot say what this user may call, so we do not
@@ -1803,6 +1815,7 @@ async def _build_portal_access(
     api_key: str = "",
     is_auditor: bool = False,
     profile_uuid: str | None = None,
+    show_submissions: bool = False,
 ) -> str:  # noqa: C901
     """Build the 'Your access' card grid for the user portal.
 
@@ -1961,8 +1974,6 @@ async def _build_portal_access(
 
     # Fallback when no DB data
     if not granted_svcs:
-        if not allowed_tools:
-            return '<div class="empty-state">No servers accessible for this identity.</div>'
         # Show granted tool names as pseudo-server cards
         granted_svcs = list(dict.fromkeys(allowed_tools))
         for svc in granted_svcs:
@@ -2271,15 +2282,15 @@ async def _build_portal_access(
     </div>
 
     <div class="ss-tabs-bar" id="ss-tabs-bar">
-      <button class="adm-tab active" data-act="ssShowTab" data-a0="home">Home</button>
+      <button class="adm-tab{'' if show_submissions else ' active'}" data-act="ssShowTab" data-a0="home">Home</button>
       <button class="adm-tab" data-act="ssShowTab" data-a0="catalog">Catalog</button>
-      <button class="adm-tab" data-act="ssShowTab" data-a0="submit">Submit</button>
+      <button class="adm-tab{' active' if show_submissions else ''}" data-act="ssShowTab" data-a0="submit">My submissions</button>
       <button class="adm-tab" data-act="ssShowTab" data-a0="profile">Profile</button>
     </div>
 
-    <div id="ss-panel-home" class="ss-panel" tabindex="-1">{home_html}</div>
+    <div id="ss-panel-home" class="ss-panel{' u4' if show_submissions else ''}" tabindex="-1">{home_html}</div>
     <div id="ss-panel-catalog" class="ss-panel u4" tabindex="-1" >{catalog_html}</div>
-    <div id="ss-panel-submit" class="ss-panel u4" tabindex="-1" >{submit_html}</div>
+    <div id="ss-panel-submit" class="ss-panel{'' if show_submissions else ' u4'}" tabindex="-1" >{submit_html}</div>
     <div id="ss-panel-profile" class="ss-panel u4" tabindex="-1" ></div>
     """
 
@@ -2420,6 +2431,15 @@ async def fragment_admin(request: Request):
 # Fragment: Admin > MCP Servers  (new — server-level registry)
 # ---------------------------------------------------------------------------
 
+def _submission_link(server, request: Request) -> str:
+    state = getattr(server, "submission_status", None)
+    if state not in {"changes_requested", "scan_blocked", "scan_pending", "awaiting_review"}:
+        return ""
+    if state == "changes_requested" and server.owner_sub == _client_id(request):
+        return '<a class="btn-secondary" href="/portal/my-submissions">Edit submission</a>'
+    return '<a class="btn-secondary" href="/portal/admin/submissions">View submissions</a>'
+
+
 @router.get("/fragments/admin/servers", response_class=HTMLResponse)
 async def fragment_admin_servers(request: Request):
     """Admin MCP Servers tab: server registry with approve/quarantine workflow."""
@@ -2430,7 +2450,7 @@ async def fragment_admin_servers(request: Request):
         from app.core.database import AsyncSessionLocal
         async with AsyncSessionLocal() as session:
             result = await session.execute(text("""
-                SELECT server_id, name, upstream_url, status, owner_sub,
+                SELECT server_id, name, upstream_url, status, owner_sub, submission_status,
                        injection_mode, updated_at, maintainers, debug_mode,
                        public_to_authenticated, has_write_ops,
                        debug_enabled_at, debug_enabled_by, verification_report,
@@ -2444,7 +2464,10 @@ async def fragment_admin_servers(request: Request):
             total = len(servers)
 
             # Pending/quarantined counts for attention band
-            pending_names    = [s.name for s in servers if (s.status or "") == "pending"]
+            pending_names = [
+                s.name for s in servers
+                if s.status == "pending" and not _submission_link(s, request)
+            ]
             quarantined_names = [s.name for s in servers if (s.status or "") == "quarantined"]
 
             # Per-server risk/attention rollup: a server card previously showed
@@ -2557,7 +2580,9 @@ async def fragment_admin_servers(request: Request):
             ' <span class="pill pill-approved" title="Any authenticated user can invoke this read-only server (PRD-0005 R-3)">'
             '&#x1F310; public</span>' if getattr(s, "public_to_authenticated", False) else ''
         )
-        if st == "pending":
+        if st == "pending" and (link := _submission_link(s, request)):
+            action_html = link
+        elif st == "pending":
             action_html = (
                 f'<div  class="u90">'
                 f'<button class="btn-approve" data-act="adminApproveSrv" data-a0="{sid}">Approve</button>'

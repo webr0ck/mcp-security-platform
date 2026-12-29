@@ -67,3 +67,76 @@ async def test_owner_view_requires_portal_access():
     with pytest.raises(HTTPException) as exc:
         await portal.portal_shell(req)
     assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_submission_navigation():
+    req = SimpleNamespace(state=SimpleNamespace(client_roles=["admin"], client_id="owner"), query_params={})
+    with patch("app.core.database.AsyncSessionLocal") as db:
+        db.return_value.__aenter__.return_value.execute = AsyncMock(return_value=MagicMock())
+        admin = await portal.portal_shell(req)
+        assert b'href="/portal/my-submissions"' in admin.body
+        owner = await portal.my_submissions_page(req)
+        assert b'hx-get="/portal/fragments/my-access?view=submissions"' in owner.body
+        assert b'href="/portal/admin/servers"' in owner.body
+        req.query_params["view"] = "submissions"
+        result = await portal.fragment_my_access(req)
+        assert b'id="ss-panel-submit" class="ss-panel"' in result.body
+        assert b'id="ss-panel-home" class="ss-panel u4"' in result.body
+        req.query_params.clear()
+        default = await portal.fragment_my_access(req)
+        assert b'id="ss-panel-home" class="ss-panel"' in default.body
+        assert b'id="ss-panel-submit" class="ss-panel u4"' in default.body
+    req.state.client_roles = []
+    with pytest.raises(HTTPException) as exc:
+        await portal.my_submissions_page(req)
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("state", ["changes_requested", "scan_blocked", "scan_pending", "awaiting_review", "draft", None])
+def test_submission_link(state):
+    req = SimpleNamespace(state=SimpleNamespace(client_id="owner"))
+    row = SimpleNamespace(submission_status=state, owner_sub="owner")
+    link = portal._submission_link(row, req)
+    assert ("Edit submission" in link) == (state == "changes_requested")
+    assert bool(link) == (state not in (None, "draft"))
+    row.owner_sub = "other"
+    assert "Edit submission" not in portal._submission_link(row, req)
+
+
+@pytest.mark.asyncio
+async def test_returned_submission_is_editable_without_granted_tools():
+    sid = str(uuid4())
+    req = SimpleNamespace(state=SimpleNamespace(client_roles=["admin"], client_id="owner"), query_params={"view": "submissions"})
+    record = dict(server_id=sid, name="example", submission_status="changes_requested",
+                  github_repo_url="https://github.com/example/repo", review_notes="Correct source")
+    tools, mine = MagicMock(), MagicMock()
+    tools.fetchall.return_value = []
+    mine.fetchall.return_value = [SimpleNamespace(_mapping=record)]
+    with patch("app.core.database.AsyncSessionLocal") as db:
+        execute = AsyncMock(side_effect=[tools, mine])
+        db.return_value.__aenter__.return_value.execute = execute
+        result = await portal.fragment_my_access(req)
+        assert execute.await_args.args[1]["cid"] == "owner"
+        assert f'id="editrepo-{sid}"'.encode() in result.body
+        assert b"Save &amp; resubmit for review" in result.body
+
+
+@pytest.mark.asyncio
+async def test_registry_routes_owner_to_edit():
+    sid = str(uuid4())
+    req = SimpleNamespace(state=SimpleNamespace(client_roles=["admin"], client_id="owner"))
+    row = MagicMock(server_id=sid, owner_sub="owner", submission_status="changes_requested",
+                    status="pending", injection_mode="none", upstream_url=None, maintainers=[],
+                    connection_failure_count=0, debug_mode=False, public_to_authenticated=False,
+                    verification_report=None, github_repo_url=None, updated_at=None)
+    row.name = "example"
+    servers, tools = MagicMock(), MagicMock()
+    servers.fetchall.return_value = [row]
+    tools.fetchall.return_value = []
+    with patch("app.core.database.AsyncSessionLocal") as db:
+        db.return_value.__aenter__.return_value.execute = AsyncMock(side_effect=[servers, tools])
+        result = await portal.fragment_admin_servers(req)
+        assert b"Edit submission" in result.body
+        assert b"adminApproveSrv" not in result.body
+        assert b"awaiting approval" not in result.body
