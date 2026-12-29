@@ -4742,6 +4742,16 @@ async def fragment_admin_submissions(request: Request):
             </div>
             {high_risk_html}
             {approve_note}"""
+        elif st == "scan_blocked":
+            review_action = f"""
+            <div class="u224">
+              <textarea id="notes-{esc_py(sid)}" placeholder="Requested changes"
+                        aria-label="Requested changes" class="u225"></textarea>
+              <div class="u226">
+                <button class="btn-secondary u64" data-act="reviewAction"
+                        data-a0="{esc_py(sid)}" data-a1="request-changes">Request Changes</button>
+              </div>
+            </div>"""
 
         github_link = ""
         if r.github_repo_url:
