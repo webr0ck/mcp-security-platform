@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Host-side prerequisite only. Never send tokens, package names or source data.
+set -eu
+failed=0
+for host in github.com pypi.org files.pythonhosted.org api.osv.dev deps.dev api.deps.dev registry.npmjs.org proxy.golang.org sum.golang.org vuln.go.dev; do
+    if status=$(curl -q --silent --head --output /dev/null --max-time 8 \
+        --proxy http://10.77.30.10:3128 --noproxy '' --proto '=https' \
+        --write-out '%{http_connect} %{http_code}' "https://$host/") &&
+        [[ $status =~ ^200\ [234][0-9][0-9]$ ]]; then
+        printf '%s CONNECT/TLS OK (%s)\n' "$host" "$status"
+    else
+        printf '%s CONNECT/TLS failed (%s)\n' "$host" "$status"
+        failed=1
+    fi
+done
+exit "$failed"

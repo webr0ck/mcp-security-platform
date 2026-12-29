@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Exercise the staged image without network, credentials, mounts or queue access.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^[0-9a-f]{64}$ ]]
+[[ $(podman image inspect --format '{{.Id}}' "$1") == "$1" ]]
+timeout 120 podman run --pull=never --rm -i --network=none --read-only \
+  --security-opt=no-new-privileges --cap-drop=all --user 1002:1002 \
+  --memory=1024m --pids-limit=256 --cpus=1 --env HOME=/tmp \
+  --tmpfs /tmp:rw,nodev,nosuid,size=512m "$1" python - <<'PY'
+import asyncio
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+
+from scanner_worker import scan_engine, worker
+
+assert os.getuid() == 1002 and not os.access(scan_engine.__file__, os.W_OK)
+assert os.environ["SCANNER_OFFLINE_SECRETS"] == "1"
+assert scan_engine._MCP_CHECKER_PY.is_file()
+assert scan_engine._SCAN_CONFIG_PATH.is_file()
+for name in ("git", "pip-audit", "semgrep", "trufflehog", "syft", "osv-scanner", "govulncheck", "npm"):
+    assert shutil.which(name), name
+subprocess.run(["pip", "check"], check=True)
+with tempfile.TemporaryDirectory() as sample:
+    pathlib.Path(sample, "sample.txt").write_text("hello world")
+    assert asyncio.run(scan_engine._run_trufflehog(sample, {})) == []
+print("Offline worker smoke passed")
+PY

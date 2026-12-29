@@ -1,0 +1,29 @@
+# Build from a source-only archive on vm-dev.
+FROM docker.io/library/python:3.12-slim
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git nodejs npm && \
+    rm -rf /var/lib/apt/lists/* && groupadd -g 1002 workergroup && \
+    useradd -m -s /usr/sbin/nologin -u 1002 -g 1002 scanneruser
+RUN set -eu; fetch() { curl --retry 3 -fsSL "$1" -o /tmp/pkg; echo "$2  /tmp/pkg" | sha256sum -c -; }; \
+    fetch https://github.com/trufflesecurity/trufflehog/releases/download/v3.82.13/trufflehog_3.82.13_linux_amd64.tar.gz ef33d3df50362e810855b6b0e055ab98096dbbf9c866470e08664a474436d2d2; \
+    tar -xzf /tmp/pkg -C /usr/local/bin trufflehog; \
+    fetch https://github.com/anchore/syft/releases/download/v1.18.1/syft_1.18.1_linux_amd64.tar.gz 066c251652221e4d44fcc4d115ce3df33a91769da38c830a8533199db2f65aab; \
+    tar -xzf /tmp/pkg -C /usr/local/bin syft; \
+    fetch https://go.dev/dl/go1.23.4.linux-amd64.tar.gz 6924efde5de86fe277676e929dc9917d466efa02fb934197bc2eba35d5680971; \
+    tar -xzf /tmp/pkg -C /usr/local; rm /tmp/pkg
+ENV PATH="/usr/local/go/bin:${PATH}"
+RUN --mount=type=tmpfs,target=/tmp GOMAXPROCS=3 GOPATH=/tmp/gopath GOCACHE=/tmp/gocache GOBIN=/usr/local/bin sh -ec 'go install github.com/google/osv-scanner/cmd/osv-scanner@v1.9.2; go install golang.org/x/vuln/cmd/govulncheck@v1.1.3'
+WORKDIR /app
+COPY scanner_worker/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && python -m venv /opt/semgrep-venv && \
+    /opt/semgrep-venv/bin/pip install --no-cache-dir 'setuptools<81' semgrep==1.86.0 && \
+    ln -s /opt/semgrep-venv/bin/semgrep /usr/local/bin/semgrep && \
+    ln -s /opt/semgrep-venv/bin/pysemgrep /usr/local/bin/pysemgrep
+COPY scanner_worker/ scanner_worker/
+COPY proxy/vendor/ scanner_worker/vendor/
+COPY proxy/scan-config.yaml scanner_worker/scan-config.yaml
+RUN chmod -R a+rX,go-w /app
+USER 1002:1002
+ENV SCANNER_OFFLINE_SECRETS=1 SEMGREP_SEND_METRICS=off SYFT_CHECK_FOR_APP_UPDATE=false
+ENV HOME=/home/scanneruser PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+CMD ["python3","-m","scanner_worker.worker"]

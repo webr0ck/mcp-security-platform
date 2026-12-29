@@ -109,3 +109,36 @@ disables upstream retries. The proxy still requires an assigned role,
 entitlement and OPA authorization. A publisher is not a registry admin.
 Confirm the unauthenticated request fails, the ordinary portal stays healthy
 and a client without role assignment is denied by RBAC after TLS succeeds.
+
+## Scanner staging
+
+The scanner is separate from the live Compose stack. Build on vm-dev from
+a reviewed revision with the base image already present. Use a private
+temporary build directory and include only the worker, vendor and policy.
+
+```sh
+set -eu
+umask 077
+context=$(mktemp -d)
+git archive HEAD scanner_worker proxy/vendor proxy/scan-config.yaml | tar -x -C "$context"
+git show HEAD:deployments/darkfactory/Containerfile.scanner > "$context/Containerfile"
+podman build --pull=never --layers -t localhost/df-scanner:candidate "$context"
+id=$(podman image inspect --format '{{.Id}}' localhost/df-scanner:candidate)
+scripts/check-darkfactory-scanner "$id"
+```
+
+Transfer the OCI archive via the existing deployment channel. Run
+`scripts/check-darkfactory-scanner` with the same full image ID as the
+rootless service user on vm-mcp. The smoke test has no network or database
+access. It checks imports, the tool inventory and a synthetic local file.
+The profile disables online credential verification and treats any retained
+secret match as blocking. A failed or malformed secret report fails the scan.
+
+Run `scripts/check-darkfactory-scanner-egress` on vm-mcp to diagnose the
+gateway path. A successful TLS handshake does not establish repository
+access or permission to submit dependency metadata. Keep the consumer stopped
+until the approved isolated route is tested from its own network, the dedicated
+read-only repository identity can resolve the reviewed revision, and database
+access is limited to the worker role. Never reuse the proxy database credential.
+Check the actual scanned commit against the release before independent review.
+Staging neither starts a consumer nor grants publication rights.

@@ -60,6 +60,9 @@ def _load_scan_config() -> dict[str, Any]:
 
 async def _run(cmd: list[str], cwd: str | None = None, timeout: int = 120,
                env: dict | None = None) -> tuple[int, str, str]:
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if not k.startswith(("SCANNER_WORKER_DB_", "GIT_CLONE_TOKEN_"))
+           and k != "SCANNER_WORKER_DATABASE_URL"}
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=cwd, env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -87,7 +90,15 @@ async def _clone_repo(pool, repo_url: str, dest: str) -> tuple[bool, str]:
         return False, f"clone blocked: {exc}"
 
     token = git_clone.provider_token(provider.provider)
-    clone_url = git_clone.build_clone_url(repo_url, provider.clone_account, token)
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    auth = []
+    if token:
+        env["WORKER_GIT_USER"] = provider.clone_account or "x-token-auth"
+        env["WORKER_GIT_PASSWORD"] = token
+        helper = ('!f() { if test "$1" = get; then '
+                  'printf "username=%s\\npassword=%s\\n" "$WORKER_GIT_USER" "$WORKER_GIT_PASSWORD"; fi; }; f')
+        auth = ["-c", "credential.helper=", "-c", "credential.helper=" + helper]
     rc, _, stderr = await _run(
         [
             "git",
@@ -95,14 +106,15 @@ async def _clone_repo(pool, repo_url: str, dest: str) -> tuple[bool, str]:
             "-c", "protocol.https.allow=always",
             "-c", "protocol.ext.allow=never",
             "-c", "protocol.file.allow=never",
+            "-c", "http.followRedirects=false", *auth,
             "clone", "--depth=1", "--quiet",
             "--",
-            clone_url, dest,
+            repo_url, dest,
         ],
-        timeout=120,
+        timeout=120, env=env,
     )
     if rc != 0:
-        safe_err = stderr.replace(token, "***") if token else stderr
+        safe_err = "authenticated clone failed" if token else stderr
         return False, safe_err.strip() or "clone failed"
     return True, ""
 
@@ -121,11 +133,16 @@ async def _run_trufflehog(repo_path: str, config: dict) -> list[dict]:
 
     only_verified = th_cfg.get("block_on", "verified") == "verified"
     cmd = ["trufflehog", "filesystem", repo_path, "--json", "--no-update"]
-    if only_verified:
+    offline = os.environ.get("SCANNER_OFFLINE_SECRETS") == "1"
+    if offline:
+        cmd.append("--no-verification")
+    elif only_verified:
         cmd.append("--only-verified")
     skip_paths = th_cfg.get("skip_paths", [])
 
     rc, stdout, stderr = await _run(cmd, timeout=180)
+    if offline and rc:
+        raise RuntimeError("Offline secret check failed")
     findings = []
     for line in stdout.splitlines():
         line = line.strip()
@@ -134,6 +151,8 @@ async def _run_trufflehog(repo_path: str, config: dict) -> list[dict]:
         try:
             finding = json.loads(line)
         except json.JSONDecodeError:
+            if offline:
+                raise RuntimeError("Invalid offline secret report") from None
             continue
         source_meta = finding.get("SourceMetadata", {}).get("Data", {}).get("Filesystem", {})
         file_path = source_meta.get("file", "")
