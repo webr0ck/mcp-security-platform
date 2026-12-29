@@ -19,11 +19,11 @@ def publication_target(body: dict[str, Any]) -> str:
         server = str(UUID(os.environ["CLEAN_PUBLICATION_SERVER_ID"]))
         port = int(os.environ["CLEAN_PUBLICATION_PORT"])
         expected = json.loads(MANIFEST.read_bytes())
-        if server != os.environ["CLEAN_PUBLICATION_SERVER_ID"] or not 1024 <= port <= 65535:
+        if server != os.environ["CLEAN_PUBLICATION_SERVER_ID"] or port != 9443:
             raise ValueError
     except (KeyError, ValueError, OSError):
         raise HTTPException(503, "Publication registration is not configured") from None
-    expected["upstream_url"] = f"https://10.77.20.10:{port}/mcp"
+    expected["upstream_url"] = f"https://clean-control.darkfabric.home.arpa:{port}/mcp"
     if json.dumps(body, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise HTTPException(422, "Publication manifest differs from the reviewed release")
     return server

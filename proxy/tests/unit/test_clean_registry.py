@@ -14,7 +14,9 @@ from app.services import auditor, clean_registry, sbom
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.parametrize("case", ["agent", "unset", "changed", "scan", "shared", "ok"])
+@pytest.mark.parametrize(
+    "case", ["agent", "unset", "changed", "scan", "shared", "old_address", "ok"]
+)
 async def test_registration(tmp_path, monkeypatch, case):
     server = str(uuid4())
     body = dict(
@@ -22,7 +24,7 @@ async def test_registration(tmp_path, monkeypatch, case):
         version="0.1.0",
         schema={"type": "object"},
         description="Test",
-        upstream_url="https://10.77.20.10:12443/mcp",
+        upstream_url="https://clean-control.darkfabric.home.arpa:9443/mcp",
         source_repo="https://example.invalid/review",
         source_commit="a" * 40,
     )
@@ -30,9 +32,11 @@ async def test_registration(tmp_path, monkeypatch, case):
     manifest.write_text(json.dumps(dict(body, upstream_url="http://placeholder.invalid")))
     monkeypatch.setattr(clean_registry, "MANIFEST", manifest)
     monkeypatch.setenv("CLEAN_PUBLICATION_SERVER_ID", server)
-    monkeypatch.setenv("CLEAN_PUBLICATION_PORT", "12443")
+    monkeypatch.setenv("CLEAN_PUBLICATION_PORT", "9443")
     if case == "unset":
         monkeypatch.delenv("CLEAN_PUBLICATION_SERVER_ID")
+    if case == "old_address":
+        body["upstream_url"] = "https://10.77.20.10:9443/mcp"
     if case == "changed":
         body["source_commit"] = "b" * 40
     request = SimpleNamespace(
@@ -66,7 +70,7 @@ async def test_registration(tmp_path, monkeypatch, case):
             await register_tool(request, db)
         assert (
             exc.value.status_code
-            == dict(agent=403, unset=503, changed=422, scan=422, shared=409)[case]
+            == dict(agent=403, unset=503, changed=422, old_address=422, scan=422, shared=409)[case]
         )
         assert not writes
         return

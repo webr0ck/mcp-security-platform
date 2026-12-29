@@ -77,7 +77,7 @@ source commit and matching repository URL. The server must already be
 approved. Generic discovery cannot onboard the reserved tool.
 
 The reviewed registration body is bundled as app/services/clean-publish.json.
-Replace only upstream_url with https://10.77.20.10:PORT/mcp using the
+Replace only upstream_url with https://clean-control.darkfabric.home.arpa:9443/mcp using the
 approved port. Submit with the administrative registration workflow.
 The image verifies the entire document and locks the server row before
 creating the linked tool, signed SBOM and audit record. Registration and
