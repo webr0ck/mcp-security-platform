@@ -14,7 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "5c98591"
 PROXY = "ea5772f6aa75f7ff3ad3e4679009a0ce5d75a4c4"
-FACTORY = "daa4aa91b214b656aa97e53ee297dcc7554fe78d"
+ADAPTER = "448558b417bf1dce1e1d675937f9eb407a4faf80"
+BUNDLE_SHA256 = "948f8b8ca53bdc24f4db635eb56659425f82c2c7bcfb52e0b79eb3388bd3bec7"
+REPOSITORY = "https://github.com/webr0ck/clean-publish"
 PROXY_FILES = (
     "app/routers/mcp_server.py",
     "app/services/invocation.py",
@@ -23,7 +25,7 @@ PROXY_FILES = (
     "app/services/clean_registry.py",
     "app/services/clean_publication.py",
 )
-FACTORY_FILES = (
+ADAPTER_FILES = (
     "__init__",
     "clean_platform",
     "clean_transport",
@@ -44,20 +46,35 @@ def source(repo: Path, rev: str, name: str) -> bytes:
     )
 
 
-def bundle(factory: Path, image: str) -> bytes:
+def adapter_files(repo: Path) -> dict[str, bytes]:
+    data = (repo / "dist/adapter.tar").read_bytes()
+    if hashlib.sha256(data).hexdigest() != BUNDLE_SHA256:
+        raise ValueError("unexpected adapter digest")
+    expected = {"dark_factory/" + name + ".py" for name in ADAPTER_FILES}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        members = archive.getmembers()
+        if (len(members) != len(expected) + 1
+                or {m.name for m in members} != expected | {"clean-publish.json"}
+                or any(not m.isfile() for m in members)):
+            raise ValueError("unexpected adapter inventory")
+        result = {m.name: archive.extractfile(m).read() for m in members}
+    manifest = result.pop("clean-publish.json")
+    body = json.loads(manifest)
+    if body["source_repo"] != REPOSITORY or body["source_commit"] != ADAPTER:
+        raise ValueError("adapter provenance mismatch")
+    for name in expected:
+        if result[name] != source(repo, ADAPTER, "src/" + name):
+            raise ValueError("adapter source mismatch")
+    result["app/services/clean-publish.json"] = manifest
+    return result
+
+
+def bundle(adapter: Path, image: str) -> bytes:
     files = {f: source(ROOT, PROXY, "proxy/" + f) for f in PROXY_FILES}
-    manifest = json.loads(source(
-        factory, FACTORY, "integrations/mcp-security-platform/clean-publish.json"
-    ))
-    manifest["source_commit"] = FACTORY
-    manifest["upstream_url"] = "https://clean-control.darkfabric.home.arpa:9443/mcp"
-    files["app/services/clean-publish.json"] = json.dumps(manifest, sort_keys=True).encode()
-    for mod in FACTORY_FILES:
-        name = "dark_factory/" + mod + ".py"
-        files[name] = source(factory, FACTORY, "src/" + name)
+    files.update(adapter_files(adapter))
     files["Containerfile"] = (
         f"FROM {image}\n"
-        f"LABEL clean.proxy={PROXY} clean.factory={FACTORY}\n"
+        f"LABEL clean.proxy={PROXY} clean.adapter={ADAPTER} clean.bundle={BUNDLE_SHA256}\n"
         "COPY --chown=0:0 app/ /app/app/\n"
         "COPY --chown=0:0 dark_factory/ /app/dark_factory/\n"
         "USER 1001:1001\n"
@@ -100,7 +117,7 @@ def remote(cmd: str, data: bytes = b"") -> str:
     )
 
 
-def build(factory: Path) -> None:
+def build(adapter: Path) -> None:
     if socket.gethostname().split(".")[0] != "vm-dev":
         raise RuntimeError("management host required")
     inspect = "podman inspect mcp-proxy --format '{{.Image}} {{.Id}}'"
@@ -112,7 +129,7 @@ def build(factory: Path) -> None:
         expected = hashlib.sha256(source(ROOT, BASE, "proxy/" + name)).hexdigest()
         if remote("podman exec mcp-proxy sha256sum " + name).split()[0] != expected:
             raise RuntimeError("unexpected deployed proxy revision")
-    data = bundle(factory, image)
+    data = bundle(adapter, image)
     digest = hashlib.sha256(data).hexdigest()
     tag = "localhost/clean-proxy-candidate:" + digest[:20]
     print("context", digest, flush=True)
@@ -136,7 +153,23 @@ os.environ["CLEAN_PUBLICATION_PORT"] = "9443"
 os.environ["CLEAN_PUBLICATION_SERVER_ID"] = "00000000-0000-4000-8000-000000000001"
 assert body["upstream_url"] == "https://clean-control.darkfabric.home.arpa:9443/mcp"
 assert publication_target(body) == os.environ["CLEAN_PUBLICATION_SERVER_ID"]
-assert body["source_commit"] == "daa4aa91b214b656aa97e53ee297dcc7554fe78d"
+assert body["source_commit"] == "__REV__"
+assert body["source_repo"] == "__REPO__"
+import hashlib, importlib.metadata, pathlib
+root = pathlib.Path("/app")
+expected = __FILES__
+if {str(p.relative_to(root)) for p in (root / "dark_factory").rglob("*") if p.is_file()} != {
+    k for k in expected if k.startswith("dark_factory/")
+}:
+    raise RuntimeError("adapter inventory changed")
+for name, digest in expected.items():
+    path = root / name
+    if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise RuntimeError("adapter content changed")
+for package, version in __VERSIONS__.items():
+    if importlib.metadata.version(package) != version:
+        raise RuntimeError("unexpected runtime dependency " + package)
+print("adapter inventory and dependencies OK")
 from app.services.invocation import invoke_tool
 from app.services.clean_publication import Binding, bind_private_control, dispatch
 from dark_factory.clean_platform import assignment_resolver, publish
@@ -147,6 +180,12 @@ if os.getuid()!=1001 or CLEAN_AUDIENCE!="dark-factory-clean-control":
     raise RuntimeError("unexpected proxy runtime")
 print("adapter import OK")
 """
+    versions = dict(line.split("==") for line in source(
+        adapter, ADAPTER, "proxy-versions.txt"
+    ).decode().splitlines())
+    inventory = {k: hashlib.sha256(v).hexdigest() for k, v in adapter_files(adapter).items()}
+    probe = (probe.replace("__REV__", ADAPTER).replace("__REPO__", REPOSITORY)
+             .replace("__FILES__", repr(inventory)).replace("__VERSIONS__", repr(versions)))
     print(
         remote(
             "podman run --rm --network=none --read-only --cap-drop=all "
@@ -165,5 +204,5 @@ print("adapter import OK")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("factory", type=Path)
-    build(parser.parse_args().factory)
+    parser.add_argument("adapter", type=Path)
+    build(parser.parse_args().adapter)

@@ -56,8 +56,12 @@ assertion audience. A failed receipt requires reconciliation before retry.
 
 ### Inactive image on vm-mcp
 
-Run `scripts/build-clean-proxy FACTORY_CHECKOUT` on vm-dev. Use a full
-Dark Factory checkout containing the pinned commit. The build checks
+Run `python3 scripts/release.py` in a clean, pinned clean-publish checkout.
+On vm-dev run `scripts/build-clean-proxy ADAPTER_CHECKOUT` from this repository.
+The builder verifies the pinned archive digest and compares each adapter module
+against its Git blob. The offline probe checks the exact adapter file inventory,
+the embedded manifest and the proxy compatibility versions. The original
+Dark Factory review remains a separate requirement for the control plane. The build checks
 the deployed router and invocation files against the expected base.
 It uses the running image ID as the parent, adds only pinned source
 files and never pulls images or transfers a working tree.
@@ -72,12 +76,12 @@ install the reviewed binding. Do not use the image tag as release approval.
 
 Provision CLEAN_PUBLICATION_SERVER_ID as a canonical UUID and
 CLEAN_PUBLICATION_PORT as the approved private control port on the proxy.
-Use a dedicated server with a passed scan of the exact Dark Factory
+Use a dedicated server with a passed scan of the exact clean-publish
 source commit and matching repository URL. The server must already be
 approved. Generic discovery cannot onboard the reserved tool.
 
 The reviewed registration body is bundled as app/services/clean-publish.json.
-The build stamps the pinned Dark Factory commit and the approved URL
+The build stamps the pinned clean-publish commit and the approved URL
 https://clean-control.darkfabric.home.arpa:9443/mcp. Submit this document unchanged. Submit with the administrative registration workflow.
 The image verifies the entire document and locks the server row before
 creating the linked tool, signed SBOM and audit record. Registration and
