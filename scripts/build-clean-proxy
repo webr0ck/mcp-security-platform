@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import io
+import json
 import shlex
 import socket
 import subprocess
@@ -12,8 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "5c98591"
-PROXY = "eecfc1aa1ef84482524a408ca6382e68b0ae28d6"
-FACTORY = "e3b481a01ebb40f625315e9bd8fcd82932396be8"
+PROXY = "ea5772f6aa75f7ff3ad3e4679009a0ce5d75a4c4"
+FACTORY = "daa4aa91b214b656aa97e53ee297dcc7554fe78d"
 PROXY_FILES = (
     "app/routers/mcp_server.py",
     "app/services/invocation.py",
@@ -45,9 +46,12 @@ def source(repo: Path, rev: str, name: str) -> bytes:
 
 def bundle(factory: Path, image: str) -> bytes:
     files = {f: source(ROOT, PROXY, "proxy/" + f) for f in PROXY_FILES}
-    files["app/services/clean-publish.json"] = source(
-        factory, "830b97a8a79304b41b9224506cf7cc4b4114fb9e", "integrations/mcp-security-platform/clean-publish.json"
-    )
+    manifest = json.loads(source(
+        factory, FACTORY, "integrations/mcp-security-platform/clean-publish.json"
+    ))
+    manifest["source_commit"] = FACTORY
+    manifest["upstream_url"] = "https://clean-control.darkfabric.home.arpa:9443/mcp"
+    files["app/services/clean-publish.json"] = json.dumps(manifest, sort_keys=True).encode()
     for mod in FACTORY_FILES:
         name = "dark_factory/" + mod + ".py"
         files[name] = source(factory, FACTORY, "src/" + name)
@@ -128,11 +132,11 @@ from app.routers.tools import register_tool
 from app.services.clean_registry import MANIFEST, publication_target
 import json, os
 body = json.loads(MANIFEST.read_bytes())
-os.environ["CLEAN_PUBLICATION_PORT"] = "12443"
+os.environ["CLEAN_PUBLICATION_PORT"] = "9443"
 os.environ["CLEAN_PUBLICATION_SERVER_ID"] = "00000000-0000-4000-8000-000000000001"
-body["upstream_url"] = "https://10.77.20.10:12443/mcp"
+assert body["upstream_url"] == "https://clean-control.darkfabric.home.arpa:9443/mcp"
 assert publication_target(body) == os.environ["CLEAN_PUBLICATION_SERVER_ID"]
-assert body["source_commit"] == "e3b481a01ebb40f625315e9bd8fcd82932396be8"
+assert body["source_commit"] == "daa4aa91b214b656aa97e53ee297dcc7554fe78d"
 from app.services.invocation import invoke_tool
 from app.services.clean_publication import Binding, bind_private_control, dispatch
 from dark_factory.clean_platform import assignment_resolver, publish
