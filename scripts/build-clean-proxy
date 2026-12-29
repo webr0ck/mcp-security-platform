@@ -8,14 +8,16 @@ import json
 import shlex
 import socket
 import subprocess
+import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "5c98591"
 PROXY = "ea5772f6aa75f7ff3ad3e4679009a0ce5d75a4c4"
-ADAPTER = "448558b417bf1dce1e1d675937f9eb407a4faf80"
-BUNDLE_SHA256 = "948f8b8ca53bdc24f4db635eb56659425f82c2c7bcfb52e0b79eb3388bd3bec7"
+ADAPTER = "33a8d98cb3a45295fc77e8a8efdeb846be9991c2"
+BUNDLE_SHA256 = "fb5556e18d29b8a6172c85fc26aad5cfc07024d9b11d61b840dd8069c3e4eb0c"
 REPOSITORY = "https://github.com/webr0ck/clean-publish"
 PROXY_FILES = (
     "app/routers/mcp_server.py",
@@ -69,12 +71,42 @@ def adapter_files(repo: Path) -> dict[str, bytes]:
     return result
 
 
+DEPENDENCIES = "02612753523f38d5a407ee2638b56148cb17b6fe"
+METADATA_SHA256 = "81924244e0c4082d6b6ea10d51fe9e79d2be7242c99dc7c8331014f42e29435a"
+
+
+def wheels(adapter: Path) -> dict[str, bytes]:
+    lock = source(adapter, ADAPTER, "requirements.txt").splitlines()
+    updates = [line for line in lock if line.startswith((b"cryptography==", b"idna=="))]
+    if len(updates) != 2:
+        raise ValueError("missing dependency pins")
+    pip = [sys.executable, "-m", "pip", "--disable-pip-version-check"]
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        meta = root / "meta"
+        meta.mkdir()
+        (meta / "pyproject.toml").write_bytes(source(ROOT, DEPENDENCIES, "proxy/pyproject.toml"))
+        (root / "updates.txt").write_bytes(b"\n".join(updates))
+        subprocess.run([*pip, "wheel", "--no-deps", "./meta"], cwd=root, check=True)
+        package = root / "mcp_security_proxy-1.0.0-py3-none-any.whl"
+        if hashlib.sha256(package.read_bytes()).hexdigest() != METADATA_SHA256:
+            raise ValueError("proxy metadata digest mismatch")
+        subprocess.run([*pip, "download", "--require-hashes", "--only-binary=:all:",
+                        "--no-deps", "-r", "updates.txt"], cwd=root, check=True)
+        return {"wheels/" + path.name: path.read_bytes() for path in root.glob("*.whl")}
+
+
 def bundle(adapter: Path, image: str) -> bytes:
     files = {f: source(ROOT, PROXY, "proxy/" + f) for f in PROXY_FILES}
     files.update(adapter_files(adapter))
+    files.update(wheels(adapter))
     files["Containerfile"] = (
         f"FROM {image}\n"
         f"LABEL clean.proxy={PROXY} clean.adapter={ADAPTER} clean.bundle={BUNDLE_SHA256}\n"
+        "USER 0:0\n"
+        "RUN --mount=type=bind,source=wheels,target=/tmp/wheels "
+        "python -m pip install --no-cache-dir --disable-pip-version-check --no-index "
+        "--force-reinstall --no-deps /tmp/wheels/*.whl && python -m pip check\n"
         "COPY --chown=0:0 app/ /app/app/\n"
         "COPY --chown=0:0 dark_factory/ /app/dark_factory/\n"
         "USER 1001:1001\n"
