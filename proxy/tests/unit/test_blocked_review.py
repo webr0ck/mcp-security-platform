@@ -42,3 +42,28 @@ async def test_queue_requires_reviewer():
     with pytest.raises(HTTPException) as exc:
         await portal.fragment_admin_submissions(SimpleNamespace(state=SimpleNamespace(client_roles=[])))
     assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_owner_view_keeps_authenticated_identity():
+    req = SimpleNamespace(
+        state=SimpleNamespace(client_roles=["admin"], client_id="owner-test"),
+        query_params={"view": "owner", "owner": "other-user"},
+    )
+    with patch.object(portal, "_build_admin_shell", new_callable=AsyncMock) as admin:
+        result = await portal.portal_shell(req)
+        assert b"/portal/fragments/my-access" in result.body
+        assert b"owner-test" in result.body and b"other-user" not in result.body
+        admin.assert_not_awaited()
+        req.query_params = {}
+        admin.return_value = "Admin"
+        await portal.portal_shell(req)
+        admin.assert_awaited_once_with("owner-test", ["admin"], initial_tab="servers")
+
+
+@pytest.mark.asyncio
+async def test_owner_view_requires_portal_access():
+    req = SimpleNamespace(state=SimpleNamespace(client_roles=[]), query_params={"view": "owner"})
+    with pytest.raises(HTTPException) as exc:
+        await portal.portal_shell(req)
+    assert exc.value.status_code == 403

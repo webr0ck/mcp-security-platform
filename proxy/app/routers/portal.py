@@ -1078,6 +1078,9 @@ async def portal_shell(request: Request):
     cid = _client_id(request)
     is_admin = "admin" in roles
 
+    if is_admin and request.query_params.get("view") == "owner":
+        return HTMLResponse(content=_build_agent_shell(cid, roles))
+
     if is_admin or _is_reviewer(roles):
         tab = request.query_params.get("tab", "servers")
         if not is_admin:
