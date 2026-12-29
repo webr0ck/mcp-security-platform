@@ -235,6 +235,7 @@
     detections:  'Detections',
     sbom:        'SBOM',
     submissions: 'Submissions',
+    'my-submissions': 'My submissions',
     prompts:     'Wizard Prompts',
     llm:         'LLM Provider',
     git:         'Git Providers',
@@ -243,7 +244,7 @@
   };
   const _ADM_GROUPS = [
     {id:'security', label:'Security', panels:['dashboard','detections']},
-    {id:'servers',  label:'Servers',  panels:['servers','tools','submissions','sbom','credentials']},
+    {id:'servers',  label:'Servers',  panels:['servers','tools','submissions','my-submissions','sbom','credentials']},
     {id:'access',   label:'Access',   panels:['access','limits']},
     {id:'settings', label:'Settings', panels:['identity','prompts','llm','git']},
     {id:'profile',  label:'Profile',  panels:['profile']},
@@ -271,7 +272,7 @@
     if (bc) bc.textContent = _TAB_MAP[name] || name;
     // Update sidebar active group
     document.querySelectorAll('.adm-nav-item').forEach(b => {
-      const match = b.getAttribute('onclick') && b.getAttribute('onclick').includes("'" + group.panels[0] + "'");
+      const match = b.dataset.a0 === group.panels[0];
       b.classList.toggle('active', match);
       if (match) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); }
       const dot = b.querySelector('.adm-nav-dot');
@@ -484,7 +485,7 @@
       const bc = document.getElementById('adm-breadcrumb-page');
       if (bc) bc.textContent = _TAB_MAP['tools'] || 'tools';
       document.querySelectorAll('.adm-nav-item').forEach(b => {
-        const match = b.getAttribute('onclick') && b.getAttribute('onclick').includes("'" + group.panels[0] + "'");
+        const match = b.dataset.a0 === group.panels[0];
         b.classList.toggle('active', match);
         if (match) { b.setAttribute('aria-current', 'page'); } else { b.removeAttribute('aria-current'); }
         const dot = b.querySelector('.adm-nav-dot');
@@ -566,9 +567,19 @@
             });
             const d = await r.json();
             if (!r.ok) { toast(d.detail || 'Failed to go live', 'error'); return; }
-            await htmx.ajax('GET', '/portal/fragments/my-access', {target:'#portal-body', swap:'innerHTML'});
-            ssShowTab('submit');
+            await refreshOwnerSubmissions();
           } catch (e) { toast('Network error: ' + e, 'error'); }
+        }
+        async function refreshOwnerSubmissions() {
+          if (document.getElementById('adm-content')) {
+            if (document.querySelector('#adm-tabs-bar .active[data-a0="my-submissions"]')) {
+              await htmx.ajax('GET', '/portal/fragments/admin/my-submissions',
+                {target:'#adm-content', swap:'innerHTML'});
+            }
+            return;
+          }
+          await htmx.ajax('GET', '/portal/fragments/my-access', {target:'#portal-body', swap:'innerHTML'});
+          ssShowTab('submit');
         }
         async function editAndResubmit(sid) {
           const repo = (document.getElementById('editrepo-' + sid)?.value || '').trim();
@@ -598,8 +609,7 @@
               toast('Resubmit failed: ' + (d.detail?.message || d.detail || sr.status), 'error');
               return;
             }
-            await htmx.ajax('GET', '/portal/fragments/my-access', {target:'#portal-body', swap:'innerHTML'});
-            ssShowTab('submit');
+            await refreshOwnerSubmissions();
           } catch (e) { toast('Network error: ' + e, 'error'); }
         }
 

@@ -51,10 +51,10 @@ async def test_owner_view_keeps_authenticated_identity():
         query_params={"view": "owner", "owner": "other-user"},
     )
     with patch.object(portal, "_build_admin_shell", new_callable=AsyncMock) as admin:
-        result = await portal.portal_shell(req)
-        assert b"/portal/fragments/my-access" in result.body
-        assert b"owner-test" in result.body and b"other-user" not in result.body
-        admin.assert_not_awaited()
+        admin.return_value = "Owner tab"
+        await portal.portal_shell(req)
+        admin.assert_awaited_once_with("owner-test", ["admin"], initial_tab="my-submissions")
+        admin.reset_mock()
         req.query_params = {}
         admin.return_value = "Admin"
         await portal.portal_shell(req)
@@ -75,10 +75,15 @@ async def test_submission_navigation():
     with patch("app.core.database.AsyncSessionLocal") as db:
         db.return_value.__aenter__.return_value.execute = AsyncMock(return_value=MagicMock())
         admin = await portal.portal_shell(req)
-        assert b'href="/portal/my-submissions"' in admin.body
+        assert b'id="adm-tabs-bar"' in admin.body
         owner = await portal.my_submissions_page(req)
-        assert b'hx-get="/portal/fragments/my-access?view=submissions"' in owner.body
-        assert b'href="/portal/admin/servers"' in owner.body
+        direct = await portal.portal_admin_tab("my-submissions", req)
+        assert direct.body == owner.body
+        assert b'data-initial-tab="my-submissions"' in owner.body
+        assert b'hx-get="/portal/fragments/admin/my-submissions"' in owner.body
+        assert b'class="adm-sidebar"' in owner.body
+        assert b'id="portal-body"' not in owner.body
+        assert portal._panel_group("my-submissions")["id"] == "servers"
         req.query_params["view"] = "submissions"
         result = await portal.fragment_my_access(req)
         assert b'id="ss-panel-submit" class="ss-panel"' in result.body
@@ -140,3 +145,30 @@ async def test_registry_routes_owner_to_edit():
         assert b"Edit submission" in result.body
         assert b"adminApproveSrv" not in result.body
         assert b"awaiting approval" not in result.body
+
+
+@pytest.mark.asyncio
+async def test_admin_owner_panel_filters_by_session_and_keeps_navigation():
+    sid = str(uuid4())
+    req = SimpleNamespace(state=SimpleNamespace(client_roles=["admin"], client_id="owner"),
+                          query_params={"owner": "other"})
+    record = dict(server_id=sid, name="sample", submission_status="changes_requested")
+    mine = MagicMock()
+    mine.fetchall.return_value = [SimpleNamespace(_mapping=record)]
+    with patch("app.core.database.AsyncSessionLocal") as db:
+        execute = AsyncMock(return_value=mine)
+        db.return_value.__aenter__.return_value.execute = execute
+        result = await portal.fragment_admin_my_submissions(req)
+        sql, params = execute.await_args.args
+        assert "WHERE owner_sub = :cid" in str(sql)
+        assert params == {"cid": "owner"}
+        assert f'id="editrepo-{sid}"'.encode() in result.body
+        assert b"ss-tabs-bar" not in result.body
+        assert b"portal-body" not in result.body
+        mine.fetchall.return_value = []
+        assert b"No submissions yet" in (await portal.fragment_admin_my_submissions(req)).body
+        req.state.client_roles = ["security_reviewer"]
+        with pytest.raises(HTTPException) as exc:
+            await portal.fragment_admin_my_submissions(req)
+        assert exc.value.status_code == 403
+        assert execute.await_count == 2

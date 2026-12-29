@@ -1039,6 +1039,7 @@ _TAB_MAP_PY = {
     "detections":  "Detections",
     "sbom":        "SBOM",
     "submissions": "Submissions",
+    "my-submissions": "My submissions",
     "prompts":     "Wizard Prompts",
     "llm":         "LLM Provider",
     "git":         "Git Providers",
@@ -1049,7 +1050,7 @@ _VALID_TABS = frozenset(_TAB_MAP_PY)
 
 _ADMIN_GROUPS: list[dict] = [
     {"id": "security", "label": "Security", "panels": ["dashboard", "detections"]},
-    {"id": "servers",  "label": "Servers",   "panels": ["servers", "tools", "submissions", "sbom", "credentials"]},
+    {"id": "servers",  "label": "Servers",   "panels": ["servers", "tools", "submissions", "my-submissions", "sbom", "credentials"]},
     {"id": "access",   "label": "Access",    "panels": ["access", "limits"]},
     {"id": "settings", "label": "Settings",  "panels": ["identity", "prompts", "llm", "git"]},
     {"id": "profile",  "label": "Profile",   "panels": ["profile"]},
@@ -1079,7 +1080,7 @@ async def portal_shell(request: Request):
     is_admin = "admin" in roles
 
     if is_admin and request.query_params.get("view") == "owner":
-        return HTMLResponse(content=_build_agent_shell(cid, roles))
+        return await portal_admin_tab("my-submissions", request)
 
     if is_admin or _is_reviewer(roles):
         tab = request.query_params.get("tab", "servers")
@@ -1099,6 +1100,8 @@ async def portal_shell(request: Request):
 async def my_submissions_page(request: Request):
     """Open the authenticated owner's submissions, including after sign-in."""
     _require_portal_access(request)
+    if "admin" in _roles(request):
+        return await portal_admin_tab("my-submissions", request)
     return HTMLResponse(content=_build_agent_shell(_client_id(request), _roles(request), submissions=True))
 
 
@@ -1174,7 +1177,7 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
   {_FAVICON_LINK}
   {_HTMX_TAG}
   <link rel="stylesheet" href="/static/portal.css">
-  <script src="/static/portal.js" defer></script>
+  <script src="/static/portal.js?v=owner-tab-1" defer></script>
 </head>
 <body data-initial-tab="{esc_py(initial_tab)}">
 <div class="adm-layout">
@@ -1188,9 +1191,6 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
     </div>
 
     {nav_html}
-    <a class="adm-nav-item" href="/portal/my-submissions">
-      <span class="adm-nav-dot"></span>My submissions
-    </a>
 
     <div class="adm-user-panel u2" data-act="loadAdminTab" data-a0="profile"  title="View profile">
       <div class="adm-avatar">{esc_py(initials)}</div>
@@ -1219,7 +1219,7 @@ async def _build_admin_shell(cid: str, roles: list, initial_tab: str = "servers"
         <div  class="u6">The admin nav is now grouped into 5 sections</div>
         <div  class="u7">
           <div>Dashboard (now Posture), Detections &rarr; <b>Security</b></div>
-          <div>MCP Servers, Tools, Submissions, SBOM, Credentials &rarr; <b>Servers</b></div>
+          <div>MCP Servers, Tools, Submissions, My submissions, SBOM, Credentials &rarr; <b>Servers</b></div>
           <div>Access, Request Limits &rarr; <b>Access</b></div>
           <div>Identity, Prompts, LLM, Git &rarr; <b>Settings</b></div>
         </div>
@@ -1810,6 +1810,149 @@ async def fragment_mcp_profile_manage(name: str, request: Request):
     <div>{"".join(server_sections) if server_sections else '<div  class="u58">No servers/tools registered.</div>'}</div>""")
 
 
+async def _owner_submissions(session, cid: str) -> list[dict]:
+    from sqlalchemy import text
+
+    mine_result = await session.execute(text("""
+        SELECT server_id, name, submission_status, scan_status, scan_report, updated_at,
+               injection_mode, service_name, upstream_url, github_repo_url,
+               requested_upstream_url, review_notes, upstream_idp_config,
+               description, data_categories, has_write_ops
+        FROM server_registry
+        WHERE owner_sub = :cid
+          AND submission_status NOT IN ('draft')
+          AND deleted_at IS NULL
+        ORDER BY updated_at DESC
+        LIMIT 10
+    """), {"cid": cid})
+    return [dict(r._mapping) for r in mine_result.fetchall()]
+
+
+def _render_owner_submissions(my_submissions: list[dict]) -> str:
+    _SUB_CHIP = {
+        "awaiting_review":      ("#2563eb", "Awaiting review"),
+        "scan_pending":         ("#6b7280", "Queued for scan"),
+        "scan_running":         ("#d97706", "Scanning…"),
+        "scan_blocked":         ("#dc2626", "Scan blocked"),
+        "changes_requested":    ("#d97706", "Changes requested"),
+        "approved_pending_url": ("#16a34a", "Approved — needs URL"),
+        # R-10/F-15: no-code submissions have no server to run — terminal state is
+        # honestly labeled distinct from "active"/"running".
+        "scaffold_ready":       ("#0891b2", "Approved — scaffold only (not running)"),
+        "active":               ("#16a34a", "Active"),
+        "rejected":             ("#dc2626", "Rejected"),
+    }
+    my_submissions_html = ""
+    if my_submissions:
+        rows_html = []
+        for sub in my_submissions:
+            st = sub.get("submission_status") or "draft"
+            color, label = _SUB_CHIP.get(st, ("#6b7280", st.replace("_", " ").title()))
+            findings = sub.get("scan_report") or []
+            n_block = sum(1 for f in findings if isinstance(f, dict) and f.get("block")) if isinstance(findings, list) else 0
+            finding_note = f' · <span  class="u59">{n_block} blocking finding{"s" if n_block != 1 else ""}</span>' if n_block else ""
+            _mode = sub.get("injection_mode") or "none"
+            _svc = sub.get("service_name")
+            _url = sub.get("upstream_url") or sub.get("requested_upstream_url")
+            _url_label = "backend" if sub.get("upstream_url") else "backend (requested)"
+            backend_bits = [f'auth: <span  class="u13">{esc_py(_mode)}</span>']
+            if _svc:
+                backend_bits.append(f'credential: <span  class="u13">{esc_py(_svc)}</span>')
+            if _url:
+                backend_bits.append(f'{_url_label}: <span  class="u60">{esc_py(_url)}</span>')
+            _repo = sub.get("github_repo_url")
+            if _repo and str(_repo).startswith("https://"):
+                backend_bits.append(f'code: <a href="{esc_py(_repo)}" target="_blank" rel="noopener noreferrer"  class="u61">{esc_py(_repo)}</a>')
+            backend_note = (
+                f'<div  class="u18">{" · ".join(backend_bits)}</div>'
+            )
+            scaffold_note = ""
+            if st == "scaffold_ready":
+                _ssid = esc_py(str(sub.get("server_id") or ""))
+                scaffold_note = (
+                    f'<div  class="u18">'
+                    f'No server is running yet — build it from the scaffold, then submit '
+                    f'it as a new, repo-backed submission to go live. '
+                    f'<a href="/api/v1/submissions/{_ssid}/scaffold"  class="u61">Download scaffold.zip</a>'
+                    f'</div>'
+                )
+            provide_url_form = ""
+            if st == "approved_pending_url":
+                _psid = esc_py(str(sub.get("server_id") or ""))
+                provide_url_form = f"""
+                <div  class="u62">
+                  <input id="provurl-{_psid}" type="url" aria-label="Backend URL" placeholder="https://your-server.example.com/mcp"
+                          class="u63">
+                  <button class="btn-primary u64"
+                          data-act="providePendingUrl" data-a0="{_psid}">Go live</button>
+                </div>"""
+            edit_resubmit_form = ""
+            if st == "changes_requested":
+                _esid = esc_py(str(sub.get("server_id") or ""))
+                _idp_cfg = sub.get("upstream_idp_config")
+                if isinstance(_idp_cfg, str):
+                    try:
+                        _idp_cfg = json.loads(_idp_cfg)
+                    except (TypeError, ValueError):
+                        _idp_cfg = None
+                _audience = (_idp_cfg or {}).get("audience") if isinstance(_idp_cfg, dict) else None
+                _notes = sub.get("review_notes") or ""
+                _notes_html = (
+                    f'<div  class="u65">Reviewer notes: {esc_py(_notes)}</div>'
+                    if _notes else ""
+                )
+                edit_resubmit_form = f"""
+                {_notes_html}
+                <div  class="u66">
+                  <input id="editrepo-{_esid}" type="url" aria-label="GitHub repo URL" placeholder="GitHub repo URL"
+                         value="{esc_py(sub.get('github_repo_url') or '')}"
+                          class="u67">
+                  <input id="editurl-{_esid}" type="url" aria-label="Backend URL" placeholder="Backend URL (https://your-server.example.com/mcp)"
+                         value="{esc_py(sub.get('requested_upstream_url') or '')}"
+                          class="u67">
+                  <input id="editdesc-{_esid}" type="text" aria-label="Description" placeholder="Description"
+                         value="{esc_py(sub.get('description') or '')}"
+                          class="u67">
+                  <input id="editaud-{_esid}" type="text" aria-label="Token-exchange audience" placeholder="Token-exchange audience (e.g. lab-tickets) — only needed for kc_token_exchange/oauth_user_token modes"
+                         value="{esc_py(_audience or '')}"
+                          class="u67">
+                  <button class="btn-primary u68"
+                          data-act="editAndResubmit" data-a0="{_esid}">Save &amp; resubmit for review</button>
+                </div>"""
+            rows_html.append(f"""
+            <div  class="u69">
+              <div  class="u16">
+                <span  class="u70">{esc_py(sub.get("name") or "")}</span>
+                <span  class="u71">
+                  <span class="chip chip-sm {_chip_cls(color)}">{esc_py(label)}</span>{finding_note}
+                </span>
+              </div>
+              {backend_note}
+              {scaffold_note}
+              {provide_url_form}
+              {edit_resubmit_form}
+            </div>""")
+        my_submissions_html = f"""
+        <details  class="u72" open>
+          <summary  class="u73">
+            My submissions <span class="count">{len(my_submissions)}</span>
+          </summary>
+          <div  class="u74">{"".join(rows_html)}</div>
+        </details>"""
+    return my_submissions_html or '<div class="empty-state">No submissions yet.</div>'
+
+
+@router.get("/fragments/admin/my-submissions", response_class=HTMLResponse)
+async def fragment_admin_my_submissions(request: Request):
+    """Render only the signed-in administrator's own server submissions."""
+    _require_admin(request)
+    from app.core.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        rows = await _owner_submissions(session, _client_id(request))
+    return HTMLResponse(_render_owner_submissions(rows))
+
+
 async def _build_portal_access(
     cid: str,
     api_key: str = "",
@@ -1898,21 +2041,7 @@ async def _build_portal_access(
             # hiccup left profile_states empty, so every server rendered "Access
             # enabled".
 
-            # R-6: caller's own in-flight submissions (not yet active/rejected),
-            # so "submitted successfully" isn't the last thing a submitter ever sees.
-            mine_result = await session.execute(text("""
-                SELECT server_id, name, submission_status, scan_status, scan_report, updated_at,
-                       injection_mode, service_name, upstream_url, github_repo_url,
-                       requested_upstream_url, review_notes, upstream_idp_config,
-                       description, data_categories, has_write_ops
-                FROM server_registry
-                WHERE owner_sub = :cid
-                  AND submission_status NOT IN ('draft')
-                  AND deleted_at IS NULL
-                ORDER BY updated_at DESC
-                LIMIT 10
-            """), {"cid": cid})
-            my_submissions = [dict(r._mapping) for r in mine_result.fetchall()]
+            my_submissions = await _owner_submissions(session, cid)
     except Exception as exc:
         logger.error("portal my-access DB error: %s", exc)
         my_submissions = []
@@ -2079,116 +2208,7 @@ async def _build_portal_access(
         </div>""")
 
     # 4b. My submissions strip (R-6 — scan status visible to the submitter)
-    _SUB_CHIP = {
-        "awaiting_review":      ("#2563eb", "Awaiting review"),
-        "scan_pending":         ("#6b7280", "Queued for scan"),
-        "scan_running":         ("#d97706", "Scanning…"),
-        "scan_blocked":         ("#dc2626", "Scan blocked"),
-        "changes_requested":    ("#d97706", "Changes requested"),
-        "approved_pending_url": ("#16a34a", "Approved — needs URL"),
-        # R-10/F-15: no-code submissions have no server to run — terminal state is
-        # honestly labeled distinct from "active"/"running".
-        "scaffold_ready":       ("#0891b2", "Approved — scaffold only (not running)"),
-        "active":               ("#16a34a", "Active"),
-        "rejected":             ("#dc2626", "Rejected"),
-    }
-    my_submissions_html = ""
-    if my_submissions:
-        rows_html = []
-        for sub in my_submissions:
-            st = sub.get("submission_status") or "draft"
-            color, label = _SUB_CHIP.get(st, ("#6b7280", st.replace("_", " ").title()))
-            findings = sub.get("scan_report") or []
-            n_block = sum(1 for f in findings if isinstance(f, dict) and f.get("block")) if isinstance(findings, list) else 0
-            finding_note = f' · <span  class="u59">{n_block} blocking finding{"s" if n_block != 1 else ""}</span>' if n_block else ""
-            _mode = sub.get("injection_mode") or "none"
-            _svc = sub.get("service_name")
-            _url = sub.get("upstream_url") or sub.get("requested_upstream_url")
-            _url_label = "backend" if sub.get("upstream_url") else "backend (requested)"
-            backend_bits = [f'auth: <span  class="u13">{esc_py(_mode)}</span>']
-            if _svc:
-                backend_bits.append(f'credential: <span  class="u13">{esc_py(_svc)}</span>')
-            if _url:
-                backend_bits.append(f'{_url_label}: <span  class="u60">{esc_py(_url)}</span>')
-            _repo = sub.get("github_repo_url")
-            if _repo and str(_repo).startswith("https://"):
-                backend_bits.append(f'code: <a href="{esc_py(_repo)}" target="_blank" rel="noopener noreferrer"  class="u61">{esc_py(_repo)}</a>')
-            backend_note = (
-                f'<div  class="u18">{" · ".join(backend_bits)}</div>'
-            )
-            scaffold_note = ""
-            if st == "scaffold_ready":
-                _ssid = esc_py(str(sub.get("server_id") or ""))
-                scaffold_note = (
-                    f'<div  class="u18">'
-                    f'No server is running yet — build it from the scaffold, then submit '
-                    f'it as a new, repo-backed submission to go live. '
-                    f'<a href="/api/v1/submissions/{_ssid}/scaffold"  class="u61">Download scaffold.zip</a>'
-                    f'</div>'
-                )
-            provide_url_form = ""
-            if st == "approved_pending_url":
-                _psid = esc_py(str(sub.get("server_id") or ""))
-                provide_url_form = f"""
-                <div  class="u62">
-                  <input id="provurl-{_psid}" type="url" aria-label="Backend URL" placeholder="https://your-server.example.com/mcp"
-                          class="u63">
-                  <button class="btn-primary u64" 
-                          data-act="providePendingUrl" data-a0="{_psid}">Go live</button>
-                </div>"""
-            edit_resubmit_form = ""
-            if st == "changes_requested":
-                _esid = esc_py(str(sub.get("server_id") or ""))
-                _idp_cfg = sub.get("upstream_idp_config")
-                if isinstance(_idp_cfg, str):
-                    try:
-                        _idp_cfg = json.loads(_idp_cfg)
-                    except (TypeError, ValueError):
-                        _idp_cfg = None
-                _audience = (_idp_cfg or {}).get("audience") if isinstance(_idp_cfg, dict) else None
-                _notes = sub.get("review_notes") or ""
-                _notes_html = (
-                    f'<div  class="u65">Reviewer notes: {esc_py(_notes)}</div>'
-                    if _notes else ""
-                )
-                edit_resubmit_form = f"""
-                {_notes_html}
-                <div  class="u66">
-                  <input id="editrepo-{_esid}" type="url" aria-label="GitHub repo URL" placeholder="GitHub repo URL"
-                         value="{esc_py(sub.get('github_repo_url') or '')}"
-                          class="u67">
-                  <input id="editurl-{_esid}" type="url" aria-label="Backend URL" placeholder="Backend URL (https://your-server.example.com/mcp)"
-                         value="{esc_py(sub.get('requested_upstream_url') or '')}"
-                          class="u67">
-                  <input id="editdesc-{_esid}" type="text" aria-label="Description" placeholder="Description"
-                         value="{esc_py(sub.get('description') or '')}"
-                          class="u67">
-                  <input id="editaud-{_esid}" type="text" aria-label="Token-exchange audience" placeholder="Token-exchange audience (e.g. lab-tickets) — only needed for kc_token_exchange/oauth_user_token modes"
-                         value="{esc_py(_audience or '')}"
-                          class="u67">
-                  <button class="btn-primary u68" 
-                          data-act="editAndResubmit" data-a0="{_esid}">Save &amp; resubmit for review</button>
-                </div>"""
-            rows_html.append(f"""
-            <div  class="u69">
-              <div  class="u16">
-                <span  class="u70">{esc_py(sub.get("name") or "")}</span>
-                <span  class="u71">
-                  <span class="chip chip-sm {_chip_cls(color)}">{esc_py(label)}</span>{finding_note}
-                </span>
-              </div>
-              {backend_note}
-              {scaffold_note}
-              {provide_url_form}
-              {edit_resubmit_form}
-            </div>""")
-        my_submissions_html = f"""
-        <details  class="u72" open>
-          <summary  class="u73">
-            My submissions <span class="count">{len(my_submissions)}</span>
-          </summary>
-          <div  class="u74">{"".join(rows_html)}</div>
-        </details>"""
+    my_submissions_html = _render_owner_submissions(my_submissions)
 
     # 5. MCP config snippet (compact, below cards)
     platform_host = os.environ.get("PLATFORM_HOST", "https://mcp.example.com")
@@ -2249,7 +2269,7 @@ async def _build_portal_access(
         &#x2B; Submit MCP Server
       </a>
     </div>'''}
-    {my_submissions_html if my_submissions_html else '<div class="empty-state">No submissions yet.</div>'}"""
+    {my_submissions_html}"""
 
     return f"""
     <!-- Hero -->
@@ -2436,7 +2456,7 @@ def _submission_link(server, request: Request) -> str:
     if state not in {"changes_requested", "scan_blocked", "scan_pending", "awaiting_review"}:
         return ""
     if state == "changes_requested" and server.owner_sub == _client_id(request):
-        return '<a class="btn-secondary" href="/portal/my-submissions">Edit submission</a>'
+        return '<a class="btn-secondary" href="/portal/admin/my-submissions">Edit submission</a>'
     return '<a class="btn-secondary" href="/portal/admin/submissions">View submissions</a>'
 
 
