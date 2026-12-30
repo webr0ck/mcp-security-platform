@@ -51,7 +51,7 @@ class VerificationFailedError(Exception):
         self.report = report
 
 
-async def _probe_initialize(url: str) -> bool:
+async def _probe_initialize(url: str, *, factory=None) -> bool:
     payload = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -59,11 +59,11 @@ async def _probe_initialize(url: str) -> bool:
     }
     headers = {"Accept": "application/json, text/event-stream"}
     try:
-        async with httpx.AsyncClient() as client:
+        async with (factory or httpx.AsyncClient)() as client:
             resp = await client.post(url, json=payload, headers=headers, timeout=_PROBE_TIMEOUT_SECONDS)
             resp.raise_for_status()
             return True
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError, OSError, KeyError) as exc:
         logger.warning("verify healthcheck probe failed url=%s: %s", url, exc)
         return False
 
@@ -207,7 +207,13 @@ async def run_verification_probes(
     (status is the real entitlement/credential-issuance gate and must only
     flip after these probes succeed — see verify_server/provide_running_url).
     """
-    healthcheck = await _probe_initialize(url)
+    from app.services import clean_probe
+
+    options = {}
+    if clean_probe.dedicated(server_id):
+        from functools import partial
+        options["factory"] = partial(clean_probe.client, server_id, url)
+    healthcheck = await _probe_initialize(url, **options)
     if not healthcheck:
         raise VerificationFailedError(
             "healthcheck probe failed",
@@ -241,7 +247,7 @@ async def run_verification_probes(
     # Final invocation probe (PRD-8 sec 4) — same handshake as the
     # healthcheck, run once more post-discovery so a server that answered
     # once but degraded mid-discovery is still caught.
-    invocation_probe_ok = await _probe_initialize(url)
+    invocation_probe_ok = await _probe_initialize(url, **options)
     if not invocation_probe_ok:
         raise VerificationFailedError(
             "post-discovery invocation probe failed",
@@ -278,7 +284,7 @@ async def run_verification_probes(
     # it is diagnostic (CR-06 scope), distinct from the hard healthcheck/
     # discovery/invocation-probe gates above which DO fail closed.
     from app.services.contract_check import run_contract_check
-    contract_check = await run_contract_check(url)
+    contract_check = await run_contract_check(url, **options)
 
     return {
         "healthcheck": True,

@@ -69,7 +69,7 @@ def _extract_jsonrpc_result(resp: httpx.Response) -> dict:
     return body.get("result", body)
 
 
-async def run_contract_check(runtime_url: str) -> dict:
+async def run_contract_check(runtime_url: str, *, factory=None) -> dict:
     """
     Returns {"initialize_ok": bool, "tools_list_ok": bool, "health_ok": bool,
     "violations": list[str]} — never raises; every failure mode is recorded
@@ -85,7 +85,7 @@ async def run_contract_check(runtime_url: str) -> dict:
 
     health_url = urljoin(runtime_url, "/health")
     try:
-        async with httpx.AsyncClient() as client:
+        async with (factory or httpx.AsyncClient)() as client:
             resp = await client.get(health_url, timeout=_PROBE_TIMEOUT_SECONDS)
             health_ok = 200 <= resp.status_code < 300
             if not health_ok:
@@ -101,7 +101,7 @@ async def run_contract_check(runtime_url: str) -> dict:
     }
     session_id: str | None = None
     try:
-        async with httpx.AsyncClient() as client:
+        async with (factory or httpx.AsyncClient)() as client:
             resp = await client.post(runtime_url, json=init_payload, headers=headers, timeout=_PROBE_TIMEOUT_SECONDS)
             resp.raise_for_status()
             session_id = resp.headers.get("Mcp-Session-Id")
@@ -118,7 +118,7 @@ async def run_contract_check(runtime_url: str) -> dict:
         tools_headers["Mcp-Session-Id"] = session_id
     tools_payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
     try:
-        async with httpx.AsyncClient() as client:
+        async with (factory or httpx.AsyncClient)() as client:
             resp = await client.post(runtime_url, json=tools_payload, headers=tools_headers, timeout=_PROBE_TIMEOUT_SECONDS)
             resp.raise_for_status()
             result = _extract_jsonrpc_result(resp)

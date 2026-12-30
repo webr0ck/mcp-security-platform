@@ -1973,13 +1973,10 @@ async def _run_tool_discovery(
     logger = logging.getLogger(__name__)
     client_id = actor_client_id
 
-    from os import getenv
+    from app.services import clean_probe
 
-    try:
-        dedicated = uuid.UUID(str(server_id)) == uuid.UUID(getenv("CLEAN_PUBLICATION_SERVER_ID", ""))
-    except ValueError:
-        dedicated = False
-    if dedicated:
+    dedicated = clean_probe.dedicated(server_id)
+    if dedicated and require_approved:
         raise HTTPException(403, "Publication server does not support discovery")
 
     # Step 1: Fetch and validate server
@@ -2092,7 +2089,11 @@ async def _run_tool_discovery(
     # Format: POST {upstream_url} with MCP tools/list JSON-RPC request
     try:
         _transport = PinnedIPTransport(_pinned_ips[0], _upstream_hostname) if (_pinned_ips and _upstream_hostname) else None
-        async with httpx.AsyncClient(transport=_transport) as client:
+        if dedicated:
+            probe_client = clean_probe.client(server_id, upstream_url, _pinned_ips or [])
+        else:
+            probe_client = httpx.AsyncClient(transport=_transport)
+        async with probe_client as client:
             # Initialize session (if needed by the upstream server)
             init_payload = {
                 "jsonrpc": "2.0",
@@ -2126,6 +2127,8 @@ async def _run_tool_discovery(
                 "X-User-Role": "admin",
             }
 
+            if dedicated:
+                _mcp_accept_headers = {"Accept": "application/json, text/event-stream"}
             init_resp = await client.post(upstream_url, json=init_payload, headers=_mcp_accept_headers, timeout=10)
             init_resp.raise_for_status()
 
@@ -2157,6 +2160,8 @@ async def _run_tool_discovery(
                     raise ValueError("SSE response contained no data frame")
             else:
                 tools_data = tools_resp.json()
+            if dedicated:
+                clean_probe.validate_inventory(tools_data)
 
     except httpx.TimeoutException as exc:
         logger.warning(

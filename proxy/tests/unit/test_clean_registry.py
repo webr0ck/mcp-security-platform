@@ -92,3 +92,37 @@ async def test_dedicated_server_skips_discovery(monkeypatch):
         await _run_tool_discovery(server.hex, db, "admin")
     assert exc.value.status_code == 403
     db.execute.assert_not_called()
+
+
+async def test_private_inventory_is_exact():
+    from app.services.clean_probe import validate_inventory
+
+    names = ["app", "sha256", "principal_assertion", "request_id"]
+    schema = {"type": "object", "properties": {n: {"type": "string"} for n in names},
+              "required": names}
+    tool = {"name": "clean_publish", "inputSchema": schema}
+    body = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [tool]}}
+    validate_inventory(body)
+    for tools in ([], [tool, tool], [dict(tool, name="other")]):
+        with pytest.raises(ValueError):
+            validate_inventory(dict(body, result={"tools": tools}))
+    with pytest.raises(ValueError):
+        validate_inventory(dict(body, result={"tools": [tool], "nextCursor": "more"}))
+    names.pop()
+    with pytest.raises(ValueError):
+        validate_inventory(body)
+
+
+async def test_private_probe_scope(monkeypatch):
+    from app.services import clean_probe
+    from dark_factory import clean_transport
+
+    server = str(uuid4())
+    monkeypatch.setenv("CLEAN_PUBLICATION_SERVER_ID", server)
+    monkeypatch.setenv("CLEAN_PUBLICATION_PORT", "9443")
+    url = f"https://{clean_transport.CONTROL_NAME}:9443/mcp"
+    monkeypatch.setattr(clean_transport, "control_endpoint", lambda *_: clean_transport.CONTROL_ADDRESS)
+    for sid, target, pins in [(str(uuid4()), url, None), (server, url + "?extra", None),
+                              (server, url, []), (server, url, ["other"])]:
+        with pytest.raises(ValueError):
+            clean_probe.client(sid, target, pins)
