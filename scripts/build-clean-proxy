@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "5c98591"
-PROXY = "ea5772f6aa75f7ff3ad3e4679009a0ce5d75a4c4"
+PROXY = "4dafb43174f45e2b1e8596a75d4a357db3d2221c"
 ADAPTER = "33a8d98cb3a45295fc77e8a8efdeb846be9991c2"
 BUNDLE_SHA256 = "fb5556e18d29b8a6172c85fc26aad5cfc07024d9b11d61b840dd8069c3e4eb0c"
 REPOSITORY = "https://github.com/webr0ck/clean-publish"
@@ -24,6 +24,9 @@ PROXY_FILES = (
     "app/services/invocation.py",
     "app/routers/tools.py",
     "app/services/auditor.py",
+    "app/services/deploy_verifier.py",
+    "app/services/contract_check.py",
+    "app/services/clean_probe.py",
     "app/services/clean_registry.py",
     "app/services/clean_publication.py",
 )
@@ -157,7 +160,7 @@ def build(adapter: Path) -> None:
     image, container = initial.split()
     if len(image) != 64 or not all(x in "0123456789abcdef" for x in image):
         raise ValueError("invalid base image")
-    for name in PROXY_FILES[:4]:
+    for name in PROXY_FILES[:6]:
         expected = hashlib.sha256(source(ROOT, BASE, "proxy/" + name)).hexdigest()
         if remote("podman exec mcp-proxy sha256sum " + name).split()[0] != expected:
             raise RuntimeError("unexpected deployed proxy revision")
